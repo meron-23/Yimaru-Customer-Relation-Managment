@@ -2698,6 +2698,35 @@ const LEAD_STATE = {
   upcoming: ["Waiting", "purple"], closed: ["Closed", "grey"], converted: ["Registered", "green"],
 };
 
+const LEAD_QUALITY = {
+  promising: { label: "Promising", bg: "#DFF3CD", fg: "#227A54", bar: "#227A54" },
+  moderate: { label: "Moderate", bg: "#FFF0A8", fg: "#735300", bar: "#E5A100" },
+  unlikely: { label: "Not promising", bg: "#FDE0E0", fg: "#A12F2F", bar: "#D64545" },
+};
+
+function parseLeadNotes(text) {
+  if (!text || typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const knownKeys = [
+    "Lead from Yimaru Website", "Assessment Summary", "Preferred contact", "Contact me by",
+    "Email", "Phone", "City", "Field", "Countries", "English", "Name", "Age",
+    "Wants", "Plans after studies", "Education", "Grade 12 exam", "What matters most",
+    "New language", "Funding", "Passport", "Visa history", "Start", "Documents",
+    "Best fit", "My choices", "Language"
+  ];
+  const pattern = new RegExp(`(?=(?:${knownKeys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}):)`, "g");
+  const parts = trimmed.split(pattern).map((p) => p.trim()).filter(Boolean);
+  if (parts.length <= 1) return null;
+  return parts.map((p) => {
+    const idx = p.indexOf(":");
+    if (idx > 0 && idx < 32) {
+      return { k: p.slice(0, idx).trim(), v: p.slice(idx + 1).trim() };
+    }
+    return { k: "", v: p };
+  }).filter((x) => x.v);
+}
+
 function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead, convertLead, openCase }) {
   const today = todayStr();
   const [tab, setTab] = useState("all");
@@ -2790,10 +2819,17 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
                   <div className="ldg-b">
                     {g.items.map((l) => {
                       const st = stateOf(l);
+                      const qInfo = l.quality ? LEAD_QUALITY[l.quality] : null;
                       return (
-                        <button key={l.id} className={`ldr s-${st} ${sel?.id === l.id ? "sel" : ""}`} onClick={() => pick(l.id)}>
+                        <button key={l.id} className={`ldr s-${st} ${qInfo ? `q-${l.quality}` : ""} ${sel?.id === l.id ? "sel" : ""}`} style={qInfo ? { borderLeft: `4px solid ${qInfo.bar}` } : undefined} onClick={() => pick(l.id)}>
                           <Avatar name={l.name} size={38} />
-                          <span className="ldr-who"><b>{l.name || T("Unnamed")}</b><i>{l.code}{l.source ? `${SEP()}${T(l.source)}` : ""}</i></span>
+                          <span className="ldr-who">
+                            <b>{l.name || T("Unnamed")}</b>
+                            <i>
+                              {l.code}{l.source ? `${SEP()}${T(l.source)}` : ""}
+                              {qInfo && <span className="q-pill" style={{ background: qInfo.bg, color: qInfo.fg }}>{T(qInfo.label)}</span>}
+                            </i>
+                          </span>
                           <span className="ldr-int"><Icon name="globe" /><span>{l.interestCountry ? T(l.interestCountry) : T("Not sure yet")}</span>{l.interestPackage && <em className={`pkgtag ${l.interestPackage}`}>{T(PACKAGE_LABEL[l.interestPackage])}</em>}</span>
                           <span className="ldr-calls" title={T("{a} of {b} calls made", { a: l.callAttempts, b: maxCalls })}><span className="dots">{Array.from({ length: maxCalls }, (_, i) => <i key={i} className={i < l.callAttempts ? "on" : ""} />)}</span></span>
                           <span className="ldr-next"><Pill tone={LEAD_STATE[st][1]}>{T(LEAD_STATE[st][0])}</Pill><i>{nextLabel(l)}</i></span>
@@ -2849,7 +2885,24 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
 
             <div className="lp-sec">
               <h3>{T("Enquiry")}</h3>
-              <dl className="props ro">
+              <dl className="props">
+                <div>
+                  <dt>{T("Category")}</dt>
+                  <dd>
+                    <select
+                      className="q-select"
+                      value={sel.quality || ""}
+                      style={sel.quality && LEAD_QUALITY[sel.quality] ? { background: LEAD_QUALITY[sel.quality].bg, color: LEAD_QUALITY[sel.quality].fg } : undefined}
+                      onChange={(e) => saveLead({ ...sel, quality: e.target.value }, T("Lead category updated"))}
+                      aria-label={T("Lead category")}
+                    >
+                      <option value="">{T("Not rated")}</option>
+                      {Object.entries(LEAD_QUALITY).map(([k, q]) => (
+                        <option key={k} value={k}>{T(q.label)}</option>
+                      ))}
+                    </select>
+                  </dd>
+                </div>
                 <div><dt>{T("Phone")}</dt><dd>{sel.phone || <em className="nil">{T("Not given")}</em>}</dd></div>
                 {sel.telegram && <div><dt>Telegram</dt><dd>{sel.telegram}</dd></div>}
                 <div><dt>{T("Destination")}</dt><dd>{sel.interestCountry ? T(sel.interestCountry) : <em className="nil">{T("Not sure yet")}</em>}</dd></div>
@@ -2859,7 +2912,19 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
                 <div><dt>{T("Goal")}</dt><dd>{sel.goal || <em className="nil">{T("Not given")}</em>}</dd></div>
                 <div><dt>{T("Source")}</dt><dd>{sel.source ? T(sel.source) : <em className="nil">{T("Not given")}</em>}</dd></div>
               </dl>
-              {sel.notes && <p className="lp-notes">{sel.notes}</p>}
+              {sel.notes && (() => {
+                const parsed = parseLeadNotes(sel.notes);
+                if (!parsed) return <p className="lp-notes">{sel.notes}</p>;
+                return (
+                  <div className="lp-notes lp-notes-list">
+                    {parsed.map((item, idx) => (
+                      <div key={idx} className="lp-note-row">
+                        {item.k ? <><b>{item.k}:</b> <span>{item.v}</span></> : <span>{item.v}</span>}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="lp-sec">
@@ -4419,6 +4484,12 @@ kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:6px;background:rgb
 .lp-sec{padding-top:18px;display:flex;flex-direction:column;gap:8px}
 .lp-sec h3{font-size:14px;color:var(--ink2)}
 .lp-notes{font-size:13.5px;background:#FAF6FA;padding:12px 14px;border-radius:14px;color:var(--ink2)}
+.lp-notes-list{display:flex;flex-direction:column;gap:6px;line-height:1.45}
+.lp-note-row{padding-bottom:5px;border-bottom:1px solid var(--line2)}
+.lp-note-row:last-child{padding-bottom:0;border-bottom:0}
+.lp-note-row b{color:var(--ink);font-weight:700}
+.q-pill{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;vertical-align:middle}
+.q-select{font-weight:700!important}
 .lp-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:16px;padding-bottom:18px;margin-top:10px;border-top:1px solid var(--line2);position:sticky;bottom:0;background:#fff}
 .lp-foot .btn:first-child{flex:1}
 .lp-empty{align-items:center;justify-content:center;text-align:center;gap:12px;padding:48px 24px;color:var(--ink3);background:transparent;border:2px dashed #DDD2DD;box-shadow:none}
