@@ -226,7 +226,7 @@ function blankLead(id, code) {
   return {
     id, code, createdAt: nowISO(), updatedAt: nowISO(),
     name: "", phone: "", telegram: "", source: "",
-    interestCountry: "", interestPackage: "", education: "", intake: "", goal: "", notes: "",
+    interestCountry: "", interestPackage: "", funding: "", education: "", intake: "", goal: "", notes: "",
     status: "open", // open | closed | converted
     callAttempts: 0, nextCallAt: todayStr(), calls: [],
     closeReason: "", convertedCaseId: "",
@@ -2717,7 +2717,9 @@ function parseLeadNotes(text) {
   ];
   const pattern = new RegExp(`(?=(?:${knownKeys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}):)`, "g");
   const parts = trimmed.split(pattern).map((p) => p.trim()).filter(Boolean);
-  if (parts.length <= 1) return null;
+  const firstKeyEnd = trimmed.indexOf(":");
+  const firstKey = firstKeyEnd > 0 ? trimmed.slice(0, firstKeyEnd).trim() : "";
+  if (parts.length <= 1 && !knownKeys.includes(firstKey)) return null;
   return parts.map((p) => {
     const idx = p.indexOf(":");
     if (idx > 0 && idx < 32) {
@@ -2727,10 +2729,45 @@ function parseLeadNotes(text) {
   }).filter((x) => x.v);
 }
 
+function getLeadSubmittedValue(lead, key) {
+  const fields = parseLeadNotes(lead.notes) || [];
+  return fields.find((field) => field.k.toLowerCase() === key.toLowerCase())?.v || "";
+}
+
+function getLeadIntake(lead) {
+  return getLeadSubmittedValue(lead, "Start") || getLeadSubmittedValue(lead, "Intake") || lead.intake || "";
+}
+
+function getLeadFunding(lead) {
+  const value = getLeadFundingAnswer(lead).toLowerCase();
+  if (value.includes("scholarship")) return "scholarship";
+  if (value.includes("tuition")) return "tuition";
+  return "";
+}
+
+function getLeadFundingAnswer(lead) {
+  const submitted = getLeadSubmittedValue(lead, "Funding");
+  if (submitted) return submitted.trim();
+  if (lead.funding === "tuition") return T("Tuition");
+  if (lead.funding === "scholarship") return T("Scholarship");
+  return String(lead.funding || "").trim();
+}
+
+function getLeadFundingDisplay(lead) {
+  const value = getLeadFundingAnswer(lead);
+  const funding = getLeadFunding(lead);
+  if (funding === "tuition") return T("Tuition");
+  if (funding === "scholarship") return T("Scholarship");
+  return value;
+}
+
 function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead, convertLead, openCase }) {
   const today = todayStr();
   const [tab, setTab] = useState("all");
   const [q, setQ] = useState("");
+  const [intakeFilter, setIntakeFilter] = useState("");
+  const [fundingFilter, setFundingFilter] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [mode, setMode] = useState(null);
   const [note, setNote] = useState("");
   const [nextDate, setNextDate] = useState(addDaysStr(today, 2));
@@ -2757,6 +2794,10 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   const term = q.trim().toLowerCase();
   let rows = leads.filter((l) => inTab(l, tab));
   if (term) rows = rows.filter((l) => [l.name, l.phone, l.code, l.interestCountry, l.telegram].some((v) => (v || "").toLowerCase().includes(term)));
+  if (intakeFilter) rows = rows.filter((l) => getLeadIntake(l) === intakeFilter);
+  if (fundingFilter) rows = rows.filter((l) => getLeadFundingAnswer(l).toLowerCase() === fundingFilter.toLowerCase());
+  const intakeOptions = [...new Set(leads.map(getLeadIntake).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const fundingOptions = [...new Set(leads.map(getLeadFundingAnswer).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   rows = [...rows].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   const groups = [];
   rows.forEach((l) => {
@@ -2766,7 +2807,9 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   });
   const sel = leads.find((l) => l.id === selId) || null;
   const calls = sel ? [...(sel.calls || [])].reverse() : [];
-  useEffect(() => { setMode(null); setNote(""); setConfirmDel(false); }, [sel?.id]);
+  const submittedFields = sel ? parseLeadNotes(sel.notes) || [] : [];
+  const submittedValue = (key) => submittedFields.find((field) => field.k.toLowerCase() === key.toLowerCase())?.v || "";
+  useEffect(() => { setMode(null); setNote(""); setConfirmDel(false); setDetailsOpen(false); }, [sel?.id]);
   useEffect(() => { if (!selId && rows[0] && typeof window !== "undefined" && window.innerWidth > 1100) setSel(rows[0].id); }, [tab]);
 
   function nextLabel(l) {
@@ -2799,6 +2842,14 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
       <StatCards items={tabs} value={tab} onChange={(k) => { setTab(k); setSel(null); setPanel(false); }} cls="lead6" />
       <div className="fbar">
         <div className="sbox"><Icon name="search" /><input placeholder={T("Search name, phone, lead number or country")} value={q} onChange={(e) => setQ(e.target.value)} />{q && <button className="ib" onClick={() => setQ("")} aria-label={T("Clear search")}><Icon name="close" /></button>}</div>
+        <select className="lead-filter" value={intakeFilter} onChange={(e) => setIntakeFilter(e.target.value)} aria-label={T("Intake")}>
+          <option value="">{T("Any intake")}</option>
+          {intakeOptions.map((intake) => <option key={intake} value={intake}>{intake}</option>)}
+        </select>
+        <select className="lead-filter" value={fundingFilter} onChange={(e) => setFundingFilter(e.target.value)} aria-label={T("Funding")}>
+          <option value="">{T("Any funding")}</option>
+          {fundingOptions.map((funding) => <option key={funding} value={funding}>{funding}</option>)}
+        </select>
         <span className="fbar-n">{T(rows.length === 1 ? "{n} lead" : "{n} leads", { n: rows.length })}</span>
       </div>
 
@@ -2886,45 +2937,13 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
             <div className="lp-sec">
               <h3>{T("Enquiry")}</h3>
               <dl className="props">
-                <div>
-                  <dt>{T("Category")}</dt>
-                  <dd>
-                    <select
-                      className="q-select"
-                      value={sel.quality || ""}
-                      style={sel.quality && LEAD_QUALITY[sel.quality] ? { background: LEAD_QUALITY[sel.quality].bg, color: LEAD_QUALITY[sel.quality].fg } : undefined}
-                      onChange={(e) => saveLead({ ...sel, quality: e.target.value }, T("Lead category updated"))}
-                      aria-label={T("Lead category")}
-                    >
-                      <option value="">{T("Not rated")}</option>
-                      {Object.entries(LEAD_QUALITY).map(([k, q]) => (
-                        <option key={k} value={k}>{T(q.label)}</option>
-                      ))}
-                    </select>
-                  </dd>
-                </div>
-                <div><dt>{T("Phone")}</dt><dd>{sel.phone || <em className="nil">{T("Not given")}</em>}</dd></div>
-                {sel.telegram && <div><dt>Telegram</dt><dd>{sel.telegram}</dd></div>}
-                <div><dt>{T("Destination")}</dt><dd>{sel.interestCountry ? T(sel.interestCountry) : <em className="nil">{T("Not sure yet")}</em>}</dd></div>
-                <div><dt>{T("Package")}</dt><dd>{sel.interestPackage ? T(PACKAGE_LABEL[sel.interestPackage]) : <em className="nil">{T("Not sure yet")}</em>}</dd></div>
-                <div><dt>{T("Intake")}</dt><dd>{sel.intake || <em className="nil">{T("Not given")}</em>}</dd></div>
-                <div><dt>{T("Education")}</dt><dd>{sel.education || <em className="nil">{T("Not given")}</em>}</dd></div>
-                <div><dt>{T("Goal")}</dt><dd>{sel.goal || <em className="nil">{T("Not given")}</em>}</dd></div>
-                <div><dt>{T("Source")}</dt><dd>{sel.source ? T(sel.source) : <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Wants")}</dt><dd>{submittedValue("Wants") || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Education")}</dt><dd>{submittedValue("Education") || sel.education || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Funding")}</dt><dd>{getLeadFundingDisplay(sel) || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("What matters most")}</dt><dd>{submittedValue("What matters most") || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Best fit")}</dt><dd>{submittedValue("Best fit") || <em className="nil">{T("Not given")}</em>}</dd></div>
               </dl>
-              {sel.notes && (() => {
-                const parsed = parseLeadNotes(sel.notes);
-                if (!parsed) return <p className="lp-notes">{sel.notes}</p>;
-                return (
-                  <div className="lp-notes lp-notes-list">
-                    {parsed.map((item, idx) => (
-                      <div key={idx} className="lp-note-row">
-                        {item.k ? <><b>{item.k}:</b> <span>{item.v}</span></> : <span>{item.v}</span>}
-                      </div>
-                    ))}
-                  </div>
-                );
-              })()}
+              <button className="btn lp-details-toggle" onClick={() => setDetailsOpen(true)}>{T("Details")}<Icon name="right" /></button>
             </div>
 
             <div className="lp-sec">
@@ -2955,12 +2974,56 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
           <aside className="lp lp-empty"><span className="empty-ic"><Icon name="phone" /></span><p>{T("Pick a lead to see their details and log a call.")}</p></aside>
         )}
       </div>
+      {detailsOpen && sel && (
+        <div
+          onClick={() => setDetailsOpen(false)}
+          style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(25, 16, 28, .52)", display: "grid", placeItems: "center", padding: 16 }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="lead-details-title"
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "min(680px, 100%)", maxHeight: "85vh", overflowY: "auto", background: "#fff", borderRadius: 24, padding: 24, boxShadow: "0 24px 80px rgba(0,0,0,.24)" }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, marginBottom: 16 }}>
+              <div><h2 id="lead-details-title">{T("Details")}</h2><p className="muted small">{sel.name || T("Unnamed")}</p></div>
+              <button className="ib" onClick={() => setDetailsOpen(false)} aria-label={T("Close")}><Icon name="close" /></button>
+            </div>
+            <div className="lp-sec">
+              <h3>{T("Enquiry")}</h3>
+              <dl className="props">
+                <div><dt>{T("Category")}</dt><dd><select className="q-select" value={sel.quality || ""} style={sel.quality && LEAD_QUALITY[sel.quality] ? { background: LEAD_QUALITY[sel.quality].bg, color: LEAD_QUALITY[sel.quality].fg } : undefined} onChange={(e) => saveLead({ ...sel, quality: e.target.value }, T("Lead category updated"))} aria-label={T("Lead category")}><option value="">{T("Not rated")}</option>{Object.entries(LEAD_QUALITY).map(([k, quality]) => <option key={k} value={k}>{T(quality.label)}</option>)}</select></dd></div>
+                <div><dt>{T("Phone")}</dt><dd>{sel.phone || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>Telegram</dt><dd>{sel.telegram || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Destination")}</dt><dd>{sel.interestCountry ? T(sel.interestCountry) : <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Package")}</dt><dd>{sel.interestPackage ? T(PACKAGE_LABEL[sel.interestPackage]) : <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Intake")}</dt><dd>{getLeadIntake(sel) || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Education")}</dt><dd>{submittedValue("Education") || sel.education || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Funding")}</dt><dd>{getLeadFundingDisplay(sel) || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Goal")}</dt><dd>{sel.goal || <em className="nil">{T("Not given")}</em>}</dd></div>
+                <div><dt>{T("Source")}</dt><dd>{sel.source ? T(sel.source) : <em className="nil">{T("Not given")}</em>}</dd></div>
+              </dl>
+            </div>
+            {submittedFields.length > 0 ? (
+              <div className="lp-sec">
+                <h3>{T("Submitted details")}</h3>
+                <dl className="props">
+                  {submittedFields.map((field, index) => (
+                    <div key={`${field.k}-${index}`}><dt>{field.k || T("Details")}</dt><dd>{field.v}</dd></div>
+                  ))}
+                </dl>
+              </div>
+            ) : sel.notes && <p className="lp-notes">{sel.notes}</p>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 function LeadForm({ onCancel, onCreate }) {
-  const [d, setD] = useState({ name: "", phone: "", telegram: "", source: "", interestCountry: "", interestPackage: "", education: "", intake: "", goal: "", notes: "" });
+  const [d, setD] = useState({ name: "", phone: "", telegram: "", source: "", interestCountry: "", interestPackage: "", funding: "", education: "", intake: "", goal: "", notes: "" });
   const [err, setErr] = useState("");
   const set = (k, v) => { setD((s) => ({ ...s, [k]: v })); setErr(""); };
   const submit = () => { if (!d.name.trim() && !d.phone.trim()) { setErr(T("Add a name or phone number.")); return; } onCreate(d); };
@@ -2986,6 +3049,7 @@ function LeadForm({ onCancel, onCreate }) {
         <div className="grid2">
           <Field label={T("Destination")}><select value={d.interestCountry} onChange={(e) => set("interestCountry", e.target.value)}><option value="">{T("Not sure yet")}</option>{destinations().map((c) => <option key={c} value={c}>{T(c)}</option>)}</select></Field>
           <Field label={T("Package interest")}><select value={d.interestPackage} onChange={(e) => set("interestPackage", e.target.value)}><option value="">{T("Not sure yet")}</option>{PACKAGES.map((p) => <option key={p.key} value={p.key}>{T(p.label)}</option>)}</select></Field>
+          <Field label={T("Funding")}><select value={d.funding} onChange={(e) => set("funding", e.target.value)}><option value="">{T("Select…")}</option><option value="tuition">{T("Tuition")}</option><option value="scholarship">{T("Scholarship")}</option></select></Field>
           <Field label={T("Intended intake")}><input value={d.intake} onChange={(e) => set("intake", e.target.value)} placeholder={T("e.g. Sept 2026")} /></Field>
           <Field label={T("Education level")}><input value={d.education} onChange={(e) => set("education", e.target.value)} placeholder={T("e.g. BSc, Grade 12")} /></Field>
           <Field label={T("Study goal")}><input value={d.goal} onChange={(e) => set("goal", e.target.value)} placeholder={T("Master’s, Bachelor’s, scholarship…")} /></Field>
@@ -4068,6 +4132,8 @@ kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:6px;background:rgb
 .ph-a:has(.sbox.hs){flex-wrap:nowrap}
 .fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .fbar-n{margin-left:auto;color:var(--ink3);font-size:13px;font-weight:600}
+.lead-filter{flex:0 1 190px;height:44px;padding:0 14px;border:1.5px solid var(--line);border-radius:999px;background:#fff;color:var(--ink);font:inherit;min-width:0}
+.lead-filter:focus{outline:0;border-color:var(--vv);box-shadow:0 0 0 3px var(--vv-100)}
 
 /* pills: soft colour fills */
 .pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 11px;border-radius:999px;font-size:12.5px;font-weight:700;white-space:nowrap;background:#EFE9EF;color:#5B5158}
@@ -4483,6 +4549,7 @@ kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:6px;background:rgb
 .lp-ans{display:flex;flex-direction:column;gap:10px}
 .lp-sec{padding-top:18px;display:flex;flex-direction:column;gap:8px}
 .lp-sec h3{font-size:14px;color:var(--ink2)}
+.lp-details-toggle{width:100%;justify-content:space-between;margin-top:2px}
 .lp-notes{font-size:13.5px;background:#FAF6FA;padding:12px 14px;border-radius:14px;color:var(--ink2)}
 .lp-notes-list{display:flex;flex-direction:column;gap:6px;line-height:1.45}
 .lp-note-row{padding-bottom:5px;border-bottom:1px solid var(--line2)}
@@ -5090,6 +5157,7 @@ const AM = {
 "Destination: {c}": "መዳረሻ፦ {c}",
 "Destinations": "መዳረሻዎች",
 "Details": "ዝርዝሮች",
+"Best fit": "ተስማሚው",
 "Difficult-question session": "የከባድ ጥያቄዎች ልምምድ",
 "Digital photo": "ዲጂታል ፎቶ",
 "Done": "ተጠናቋል",
@@ -5378,6 +5446,7 @@ const AM = {
 "Save changes": "ለውጦቹን አስቀምጥ",
 "Saving isn’t available in this preview, so changes last only until you close it. Open the CRM from Claude to save and share with your team.": "በዚህ ቅድመ እይታ ማስቀመጥ አይቻልም፤ ለውጦች የሚቆዩት እስኪዘጉት ድረስ ብቻ ነው። ለማስቀመጥና ከቡድንዎ ጋር ለመጋራት CRMን ከClaude ይክፈቱ።",
 "Scholarship": "ስኮላርሺፕ",
+"Tuition": "የትምህርት ክፍያ",
 "Scholarship campaign": "የስኮላርሺፕ ዘመቻ",
 "Search": "ፈልግ",
 "Search by name, case ID or country": "በስም፣ በጉዳይ ቁጥር ወይም በአገር ይፈልጉ",
@@ -5503,12 +5572,15 @@ const AM = {
 "Website": "ድረ ገጽ",
 "What a student pays per destination. These fill in automatically on each student’s payments.": "ተማሪ በየመዳረሻው የሚከፍለው። እነዚህ በእያንዳንዱ ተማሪ ክፍያዎች ላይ በራሳቸው ይሞላሉ።",
 "What happened? (optional)": "ምን ሆነ? (አማራጭ)",
+"What matters most": "በጣም የሚያስፈልገው",
 "What the embassy will look at most closely.": "ኤምባሲው በጥብቅ የሚመለከታቸው።",
 "What the reviewer checked and any fixes needed.": "ገምጋሚው ያረጋገጠውና የሚያስፈልጉ ማስተካከያዎች።",
 "Whatever they shared on the first contact.": "በመጀመሪያው ግንኙነት ያጋሩት ማንኛውም መረጃ።",
 "WhatsApp": "ዋትስአፕ",
 "When each call is due, counted in days from the enquiry. If nobody answers the last call, the lead closes as “No response”.": "እያንዳንዱ ጥሪ መቼ እንደሚደረግ፣ ከጥያቄው ቀን ጀምሮ በቀናት ይቆጠራል። የመጨረሻው ጥሪ ካልተመለሰ ጠያቂው «ምላሽ የለም» ተብሎ ይዘጋል።",
 "Where enquiries come from": "ጥያቄዎች ከየት ይመጣሉ",
+"Wants": "የሚፈልገው",
+"Submitted details": "የቀረቡ ዝርዝሮች",
 "Where they want to go and which package they’re on.": "የት መሄድ እንደሚፈልጉና የትኛው ፓኬጅ ላይ እንዳሉ።",
 "Who the student is and how to reach them.": "ተማሪው ማን እንደሆነና እንዴት እንደሚገኝ።",
 "Work experience": "የሥራ ልምድ",
@@ -5564,6 +5636,7 @@ const AM = {
 "Agree the study plan": "የትምህርት ዕቅዱን ይስማሙ",
 "Albania": "አልባኒያ",
 "Any funding": "ማንኛውም የገንዘብ ምንጭ",
+"Any intake": "ማንኛውም የመግቢያ ጊዜ",
 "Any package": "ማንኛውም ፓኬጅ",
 "Any risk": "ማንኛውም ስጋት",
 "Anyone": "ማንኛውም ሰው",

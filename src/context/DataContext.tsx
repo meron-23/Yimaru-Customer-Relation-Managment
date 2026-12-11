@@ -465,6 +465,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       source: partial.source || 'Walk-in',
       interest_country: partial.interest_country || '',
       interest_package: partial.interest_package || '',
+      funding: partial.funding || '',
       education: partial.education || '',
       intake: partial.intake || '',
       goal: partial.goal || '',

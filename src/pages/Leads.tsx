@@ -20,7 +20,7 @@ import {
   LEAD_OUTCOMES,
   CLOSE_REASONS
 } from '../lib/reference-data';
-import type { Lead, LeadBucket } from '../types';
+import type { Lead, LeadBucket, LeadFunding } from '../types';
 
 export default function Leads() {
   const { t, i18n } = useTranslation();
@@ -43,8 +43,11 @@ export default function Leads() {
 
   const [tab, setTab] = useState<string>('all');
   const [query, setQuery] = useState('');
+  const [intakeFilter, setIntakeFilter] = useState('');
+  const [fundingFilter, setFundingFilter] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('id'));
   const [isNewLeadOpen, setIsNewLeadOpen] = useState(searchParams.get('new') === '1');
+  const [isDetailsOpen, setIsDetailsOpen] = useState(false);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
 
   // Call logging state inside panel
@@ -149,6 +152,17 @@ export default function Leads() {
         .some(v => (v || '').toLowerCase().includes(qClean))
     );
   }
+  if (intakeFilter) {
+    filteredLeads = filteredLeads.filter(l => l.intake === intakeFilter);
+  }
+  if (fundingFilter) {
+    filteredLeads = filteredLeads.filter(l => l.funding === fundingFilter);
+  }
+
+  const intakeOptions = Array.from(new Set([
+    ...INTAKES.filter(intake => intake !== 'Other'),
+    ...leads.map(lead => lead.intake || '')
+  ])).filter(Boolean);
 
   // Sort newest first
   filteredLeads.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
@@ -175,6 +189,7 @@ export default function Leads() {
     setLogMode(null);
     setLogNote('');
     setConfirmDelete(false);
+    setIsDetailsOpen(false);
   }, [selectedLead?.id]);
 
   function getLeadPillTone(st: LeadBucket): string {
@@ -288,6 +303,27 @@ export default function Leads() {
             </button>
           )}
         </div>
+        <select
+          className="select lead-filter"
+          value={intakeFilter}
+          onChange={e => setIntakeFilter(e.target.value)}
+          aria-label={t('Intake')}
+        >
+          <option value="">{t('Any intake')}</option>
+          {intakeOptions.map(intake => (
+            <option key={intake} value={intake}>{intake}</option>
+          ))}
+        </select>
+        <select
+          className="select lead-filter"
+          value={fundingFilter}
+          onChange={e => setFundingFilter(e.target.value)}
+          aria-label={t('Funding')}
+        >
+          <option value="">{t('Any funding')}</option>
+          <option value="tuition">{t('Tuition')}</option>
+          <option value="scholarship">{t('Scholarship')}</option>
+        </select>
         <span className="fbar-n">
           {t('{n} leads', { n: filteredLeads.length })}
         </span>
@@ -532,41 +568,34 @@ export default function Leads() {
               <h3>{t('Enquiry')}</h3>
               <dl className="props ro">
                 <div>
-                  <dt>{t('Phone')}</dt>
-                  <dd>{selectedLead.phone || <em className="nil">{t('Not given')}</em>}</dd>
-                </div>
-                {selectedLead.telegram && (
-                  <div>
-                    <dt>Telegram</dt>
-                    <dd>{selectedLead.telegram}</dd>
-                  </div>
-                )}
-                <div>
-                  <dt>{t('Destination')}</dt>
-                  <dd>{selectedLead.interest_country ? t(selectedLead.interest_country) : <em className="nil">{t('Not sure yet')}</em>}</dd>
-                </div>
-                <div>
-                  <dt>{t('Package')}</dt>
-                  <dd>{selectedLead.interest_package ? t(PACKAGE_LABEL[selectedLead.interest_package] || selectedLead.interest_package) : <em className="nil">{t('Not sure yet')}</em>}</dd>
-                </div>
-                <div>
-                  <dt>{t('Intake')}</dt>
-                  <dd>{selectedLead.intake || <em className="nil">{t('Not given')}</em>}</dd>
+                  <dt>{t('Wants')}</dt>
+                  <dd>{selectedLead.interest_country ? t(selectedLead.interest_country) : <em className="nil">{t('Not given')}</em>}</dd>
                 </div>
                 <div>
                   <dt>{t('Education')}</dt>
                   <dd>{selectedLead.education || <em className="nil">{t('Not given')}</em>}</dd>
                 </div>
                 <div>
-                  <dt>{t('Goal')}</dt>
+                  <dt>{t('Funding')}</dt>
+                  <dd>{selectedLead.funding ? t(selectedLead.funding === 'tuition' ? 'Tuition' : 'Scholarship') : <em className="nil">{t('Not given')}</em>}</dd>
+                </div>
+                <div>
+                  <dt>{t('What matters most')}</dt>
                   <dd>{selectedLead.goal || <em className="nil">{t('Not given')}</em>}</dd>
                 </div>
                 <div>
-                  <dt>{t('Source')}</dt>
-                  <dd>{selectedLead.source ? t(selectedLead.source) : <em className="nil">{t('Not given')}</em>}</dd>
+                  <dt>{t('Best fit')}</dt>
+                  <dd>{selectedLead.interest_package ? t(PACKAGE_LABEL[selectedLead.interest_package] || selectedLead.interest_package) : <em className="nil">{t('Not given')}</em>}</dd>
                 </div>
               </dl>
-              {selectedLead.notes && <p className="lp-notes">{selectedLead.notes}</p>}
+              <button
+                type="button"
+                className="btn lp-details-toggle"
+                onClick={() => setIsDetailsOpen(true)}
+              >
+                <span>{t('Details')}</span>
+                <Icon name="right" />
+              </button>
             </div>
 
             {/* Call History Timeline */}
@@ -672,6 +701,12 @@ export default function Leads() {
       </div>
 
       {/* New Lead Modal */}
+      {selectedLead && isDetailsOpen && (
+        <LeadDetailsModal
+          lead={selectedLead}
+          onClose={() => setIsDetailsOpen(false)}
+        />
+      )}
       {isNewLeadOpen && (
         <NewLeadModal
           onClose={() => {
@@ -685,6 +720,57 @@ export default function Leads() {
           }}
         />
       )}
+    </div>
+  );
+}
+
+function LeadDetailsModal({
+  lead,
+  onClose
+}: {
+  lead: Lead;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const notGiven = <em className="nil">{t('Not given')}</em>;
+
+  return (
+    <div className="search-modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-box"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="lead-details-title"
+        onClick={e => e.stopPropagation()}
+        style={{ maxWidth: 600, width: '92%', maxHeight: '85vh', overflowY: 'auto' }}
+      >
+        <div className="modal-header">
+          <div>
+            <h2 className="modal-title" id="lead-details-title">{t('Details')}</h2>
+            <p className="modal-sub">{lead.name || t('Unnamed')}</p>
+          </div>
+          <button
+            type="button"
+            className="ib"
+            onClick={onClose}
+            aria-label={t('Close')}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+        <dl className="props ro">
+          <div><dt>{t('Phone')}</dt><dd>{lead.phone || notGiven}</dd></div>
+          <div><dt>Telegram</dt><dd>{lead.telegram || notGiven}</dd></div>
+          <div><dt>{t('Wants')}</dt><dd>{lead.interest_country ? t(lead.interest_country) : notGiven}</dd></div>
+          <div><dt>{t('Best fit')}</dt><dd>{lead.interest_package ? t(PACKAGE_LABEL[lead.interest_package] || lead.interest_package) : notGiven}</dd></div>
+          <div><dt>{t('Funding')}</dt><dd>{lead.funding ? t(lead.funding === 'tuition' ? 'Tuition' : 'Scholarship') : notGiven}</dd></div>
+          <div><dt>{t('Intake')}</dt><dd>{lead.intake || notGiven}</dd></div>
+          <div><dt>{t('Education')}</dt><dd>{lead.education || notGiven}</dd></div>
+          <div><dt>{t('What matters most')}</dt><dd>{lead.goal || notGiven}</dd></div>
+          <div><dt>{t('Source')}</dt><dd>{lead.source ? t(lead.source) : notGiven}</dd></div>
+        </dl>
+        {lead.notes && <p className="lp-notes">{lead.notes}</p>}
+      </div>
     </div>
   );
 }
@@ -706,6 +792,7 @@ function NewLeadModal({
     source: 'Walk-in',
     interest_country: '',
     interest_package: '' as any,
+    funding: '' as LeadFunding,
     education: '',
     intake: 'Sept 2026',
     goal: 'Master’s',
@@ -830,6 +917,19 @@ function NewLeadModal({
                 <option value="">{t('Not sure yet')}</option>
                 <option value="p1">{t('Package 1')}</option>
                 <option value="p2">{t('Package 2')}</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span className="field-lbl">{t('Funding')}</span>
+              <select
+                className="select"
+                value={formData.funding}
+                onChange={e => update('funding', e.target.value)}
+              >
+                <option value="">{t('Not sure yet')}</option>
+                <option value="tuition">{t('Tuition')}</option>
+                <option value="scholarship">{t('Scholarship')}</option>
               </select>
             </label>
 

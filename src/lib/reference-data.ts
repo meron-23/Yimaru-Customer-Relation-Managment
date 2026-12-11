@@ -55,6 +55,6 @@ export const VISA_DECISIONS = [
 
 export const EDUCATION_LEVELS = ['Grade 12', 'Diploma', 'BA', 'BSc', 'MSc', 'PhD', 'Other'];
 export const STUDY_LEVELS = ['Bachelor', 'Master', 'PhD', 'Diploma', 'Certificate'];
-export const INTAKES = ['Sept 2026', 'Feb 2027', 'Sept 2027', 'Jan 2027', 'Other'];
+export const INTAKES = ['Sept 2026', 'Feb 2027', 'Sept 2027', 'Jan 2027', 'March 2027', 'Other'];
 export const GOALS = ['Bachelor’s', 'Master’s', 'Medicine', 'Scholarship', 'Diploma', 'Other'];
 export const PASSPORT_STATUSES = ['Valid', 'Applying', 'Expired', 'None'];

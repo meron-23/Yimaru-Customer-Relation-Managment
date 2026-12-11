@@ -8,6 +8,7 @@ export type Decision = 'approved' | 'additional' | 'refused' | '';
 export type SponsorType = 'scholarship' | 'self' | '';
 export type LeadStatus = 'open' | 'closed' | 'converted';
 export type LeadOutcome = 'no_answer' | 'answered' | 'not_interested' | 'out_of_scope';
+export type LeadFunding = 'tuition' | 'scholarship' | '';
 export type CloseReason = 'no_response' | 'not_interested' | 'out_of_scope' | 'other';
 export type ApplicationStatus = 'Planned' | 'Applied' | 'In review' | 'Offer' | 'Rejected' | 'Enrolled';
 export type ActivityKind = 'note' | 'stage' | 'money' | 'file' | 'call';
@@ -135,6 +136,7 @@ export interface Lead {
   source?: string;
   interest_country?: string;
   interest_package?: PackageType;
+  funding?: LeadFunding;
   education?: string;
   intake?: string;
   goal?: string;
