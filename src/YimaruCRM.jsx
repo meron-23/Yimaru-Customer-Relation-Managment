@@ -2761,12 +2761,43 @@ function getLeadFundingDisplay(lead) {
   return value;
 }
 
+function getLeadGrade(lead) {
+  const raw = (
+    getLeadSubmittedValue(lead, "Education") ||
+    lead.education ||
+    ""
+  ).trim();
+  if (!raw) return "";
+  const v = raw.toLowerCase();
+  if (v.includes("12") || v.includes("highschool") || v.includes("high school") || v.includes("preparatory")) return "Grade 12";
+  if (v.includes("diploma") || v.includes("tvet") || v.includes("certificate")) return "Diploma";
+  if (
+    v.includes("master") ||
+    v.includes("msc") ||
+    v.includes("ma ") ||
+    v === "ma" ||
+    v.includes("phd") ||
+    v.includes("postgraduate")
+  ) return "Masters";
+  if (
+    v.includes("bachelor") ||
+    v.includes("bsc") ||
+    v.includes("ba ") ||
+    v === "ba" ||
+    v.includes("undergraduate") ||
+    v.includes("degree") ||
+    v.includes("university")
+  ) return "Bachelors";
+  return "Other";
+}
+
 function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead, convertLead, openCase }) {
   const today = todayStr();
   const [tab, setTab] = useState("all");
   const [q, setQ] = useState("");
   const [intakeFilter, setIntakeFilter] = useState("");
   const [fundingFilter, setFundingFilter] = useState("");
+  const [gradeFilter, setGradeFilter] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [mode, setMode] = useState(null);
   const [note, setNote] = useState("");
@@ -2796,8 +2827,10 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   if (term) rows = rows.filter((l) => [l.name, l.phone, l.code, l.interestCountry, l.telegram].some((v) => (v || "").toLowerCase().includes(term)));
   if (intakeFilter) rows = rows.filter((l) => getLeadIntake(l) === intakeFilter);
   if (fundingFilter) rows = rows.filter((l) => getLeadFundingAnswer(l).toLowerCase() === fundingFilter.toLowerCase());
+  if (gradeFilter) rows = rows.filter((l) => getLeadGrade(l).toLowerCase() === gradeFilter.toLowerCase());
   const intakeOptions = [...new Set(leads.map(getLeadIntake).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const fundingOptions = [...new Set(leads.map(getLeadFundingAnswer).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const gradeOptions = [...new Set(leads.map(getLeadGrade).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   rows = [...rows].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   const groups = [];
   rows.forEach((l) => {
@@ -2849,6 +2882,10 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
         <select className="lead-filter" value={fundingFilter} onChange={(e) => setFundingFilter(e.target.value)} aria-label={T("Funding")}>
           <option value="">{T("Any funding")}</option>
           {fundingOptions.map((funding) => <option key={funding} value={funding}>{funding}</option>)}
+        </select>
+        <select className="lead-filter" value={gradeFilter} onChange={(e) => setGradeFilter(e.target.value)} aria-label={T("Grade")}>
+          <option value="">{T("Any grade")}</option>
+          {gradeOptions.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
         </select>
         <span className="fbar-n">{T(rows.length === 1 ? "{n} lead" : "{n} leads", { n: rows.length })}</span>
       </div>
