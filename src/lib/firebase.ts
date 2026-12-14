@@ -220,6 +220,17 @@ export async function saveUsersToFirestore(users: any[]): Promise<boolean> {
   }
 }
 
+export async function deleteUserFromFirestore(id: string): Promise<boolean> {
+  if (!db || !id) return false;
+  try {
+    await deleteDoc(doc(db, 'users', String(id)));
+    return true;
+  } catch (e) {
+    console.error('Error deleting user from Firestore:', e);
+    return false;
+  }
+}
+
 export function subscribeToStudents(cb: (students: Record<string, any>) => void): Unsubscribe | null {
   if (!db) return null;
   try {

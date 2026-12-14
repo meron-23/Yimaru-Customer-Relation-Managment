@@ -13,6 +13,7 @@ import {
   saveSettingsToFirestore,
   loadUsersFromFirestore,
   saveUsersToFirestore,
+  deleteUserFromFirestore,
   subscribeToStudents,
   subscribeToLeads
 } from "./lib/firebase";
@@ -1234,7 +1235,12 @@ export default function App() {
     saveUsers([...users, u], T("Login created for {n}", { n: u.fullName || u.username }));
   }
   function updateUser(id, fields, msg) { saveUsers(users.map((u) => u.id === id ? { ...u, ...fields } : u), msg); }
-  function removeUser(id) { saveUsers(users.filter((u) => u.id !== id), T("Login removed")); }
+  async function removeUser(id) {
+    if (isFirebaseConfigured()) {
+      await deleteUserFromFirestore(id);
+    }
+    await saveUsers(users.filter((u) => u.id !== id), T("Login removed"));
+  }
 
   /* ---- persistence ---- */
   async function persist(next, msg) {
