@@ -669,6 +669,7 @@ const ICONS = {
   up: "M6 15l6-6 6 6",
   check: "M20 6L9 17l-5-5",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
+  bell: "M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 01-3.46 0",
   close: "M6 6l12 12M18 6L6 18",
   flag: "M5 21V4M5 4h11l-2 4 2 4H5",
   logout: "M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9",
@@ -1499,6 +1500,8 @@ export default function App() {
   }
 
   const leadDue = leadList.filter((l) => l.status === "open" && ["today", "overdue"].includes(leadBucket(l, todayStr()))).length;
+  const dueReminders = useMemo(() => leadList.filter((l) => isLeadReminderDue(l, todayStr())), [leadList]);
+  const [remOpen, setRemOpen] = useState(false);
   const nav = [
     { v: "dash", label: T("Home"), icon: "dash" },
     { v: "leads", label: T("Leads"), icon: "phone", count: leadDue, hot: true },
@@ -1535,6 +1538,10 @@ export default function App() {
               {!!n.count && <em className={n.hot ? "hot" : ""}>{n.count}</em>}
             </button>
           ))}
+          <button className={`sn ${remOpen ? "on" : ""}`} onClick={() => setRemOpen(true)} title={T("Reminders")}>
+            <Icon name="bell" /><span>{T("Reminders")}</span>
+            {dueReminders.length > 0 && <em className="hot">{dueReminders.length}</em>}
+          </button>
         </nav>
         <div className="side-create">
           <button className="sc-btn y" onClick={() => go({ view: "new" })} title={T("New case")}><Icon name="plus" /><span>{T("New case")}</span></button>
@@ -1608,6 +1615,45 @@ export default function App() {
       </nav>
 
       <Palette open={palette} onClose={() => setPalette(false)} students={list} leads={leadList} go={go} amPartner={amPartner} />
+      {remOpen && (
+        <div
+          onClick={() => setRemOpen(false)}
+          style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(25, 16, 28, .52)", display: "grid", placeItems: "center", padding: 16 }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={T("Reminders")}
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "min(520px, 100%)", maxHeight: "80vh", overflowY: "auto", background: "#fff", borderRadius: 24, padding: 24, boxShadow: "0 24px 80px rgba(0,0,0,.24)" }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 14 }}>
+              <div>
+                <h2>{T("Lead reminders")}</h2>
+                <p className="muted small">{T("Walk-in promising leads (3 days) and manual reminders due now.")}</p>
+              </div>
+              <button className="ib" onClick={() => setRemOpen(false)} aria-label={T("Close")}><Icon name="close" /></button>
+            </div>
+            {dueReminders.length === 0 ? (
+              <div className="empty-s"><Icon name="check" /><p>{T("No lead reminders due right now.")}</p></div>
+            ) : (
+              <div className="tlist">
+                {dueReminders.map((l) => (
+                  <button key={l.id} className="trow" onClick={() => { go({ lead: l.id }); setRemOpen(false); }}>
+                    <span className="ttype k-call"><Icon name="bell" /></span>
+                    <span className="tmain">
+                      <b>{l.name || T("Unnamed")}</b>
+                      <span>{l.cameInPerson && l.quality === "promising" ? T("Walk-in · Promising") : T("Manual reminder")} · {l.code}</span>
+                    </span>
+                    <span className="tdue u">{dmy(getLeadReminderDate(l))}</span>
+                    <Icon name="right" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );
@@ -1672,10 +1718,12 @@ function Dashboard({ list, leads, me, go, settings, openStage, openNeeds }) {
   const openLeads = leads.filter((l) => l.status === "open");
   const overdue = openLeads.filter((l) => leadBucket(l, today) === "overdue");
   const dueToday = openLeads.filter((l) => leadBucket(l, today) === "today");
+  const dueReminders = openLeads.filter((l) => isLeadReminderDue(l, today));
   const enquiries = leads.filter((l) => range === "all" || inRange(l.createdAt));
   const newCases = active.filter((s) => range === "all" || inRange(s.createdAt)).length;
 
   const todo = [
+    ...dueReminders.map((l) => ({ kind: "call", name: l.name, detail: l.cameInPerson && l.quality === "promising" ? T("Walk-in · Promising") : T("Follow-up reminder"), tag: T("Reminder"), urgent: true, on: () => go({ lead: l.id }) })),
     ...overdue.map((l) => ({ kind: "call", name: l.name, detail: T("Call {n}", { n: l.callAttempts + 1 }), tag: T("Late, {d}", { d: fmtDay(l.nextCallAt) }), urgent: true, on: () => go({ lead: l.id }) })),
     ...dueToday.map((l) => ({ kind: "call", name: l.name, detail: l.callAttempts === 0 ? T("First call") : T("Call {n}", { n: l.callAttempts + 1 }), tag: T("Today"), on: () => go({ lead: l.id }) })),
     ...regDue.map((s) => ({ kind: "money", name: s.fullName, detail: T("Registration fee"), tag: T("Blocks start"), urgent: true, on: () => go({ student: s.id }) })),
@@ -2797,13 +2845,31 @@ function getLeadGrade(lead) {
   return "Other";
 }
 
+function getLeadReminderDate(lead) {
+  if (!lead || lead.status === "converted" || lead.status === "closed") return "";
+  if (lead.remindAt === "off") return "";
+  if (lead.remindAt) return lead.remindAt;
+  if (lead.cameInPerson && lead.quality === "promising") {
+    const base = String(lead.updatedAt || lead.createdAt || todayStr()).slice(0, 10);
+    return addDaysStr(base, 3);
+  }
+  return "";
+}
+
+function isLeadReminderDue(lead, today) {
+  const d = getLeadReminderDate(lead);
+  return Boolean(d && d <= today);
+}
+
 function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead, convertLead, openCase }) {
   const today = todayStr();
   const [tab, setTab] = useState("all");
   const [q, setQ] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
   const [intakeFilter, setIntakeFilter] = useState("");
   const [fundingFilter, setFundingFilter] = useState("");
   const [gradeFilter, setGradeFilter] = useState("");
+  const [inPersonFilter, setInPersonFilter] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [mode, setMode] = useState(null);
   const [note, setNote] = useState("");
@@ -2831,9 +2897,13 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   const term = q.trim().toLowerCase();
   let rows = leads.filter((l) => inTab(l, tab));
   if (term) rows = rows.filter((l) => [l.name, l.phone, l.code, l.interestCountry, l.telegram].some((v) => (v || "").toLowerCase().includes(term)));
+  if (categoryFilter === "unrated") rows = rows.filter((l) => !l.quality);
+  else if (categoryFilter) rows = rows.filter((l) => l.quality === categoryFilter);
   if (intakeFilter) rows = rows.filter((l) => getLeadIntake(l) === intakeFilter);
   if (fundingFilter) rows = rows.filter((l) => getLeadFundingAnswer(l).toLowerCase() === fundingFilter.toLowerCase());
   if (gradeFilter) rows = rows.filter((l) => getLeadGrade(l).toLowerCase() === gradeFilter.toLowerCase());
+  if (inPersonFilter === "yes") rows = rows.filter((l) => !!l.cameInPerson);
+  if (inPersonFilter === "no") rows = rows.filter((l) => !l.cameInPerson);
   const intakeOptions = [...new Set(leads.map(getLeadIntake).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const fundingOptions = [...new Set(leads.map(getLeadFundingAnswer).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const gradeOptions = [...new Set(leads.map(getLeadGrade).filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -2881,6 +2951,13 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
       <StatCards items={tabs} value={tab} onChange={(k) => { setTab(k); setSel(null); setPanel(false); }} cls="lead6" />
       <div className="fbar">
         <div className="sbox"><Icon name="search" /><input placeholder={T("Search name, phone, lead number or country")} value={q} onChange={(e) => setQ(e.target.value)} />{q && <button className="ib" onClick={() => setQ("")} aria-label={T("Clear search")}><Icon name="close" /></button>}</div>
+        <select className="lead-filter" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} aria-label={T("Category")}>
+          <option value="">{T("Any category")}</option>
+          {Object.entries(LEAD_QUALITY).map(([k, q]) => (
+            <option key={k} value={k}>{T(q.label)}</option>
+          ))}
+          <option value="unrated">{T("Not rated")}</option>
+        </select>
         <select className="lead-filter" value={intakeFilter} onChange={(e) => setIntakeFilter(e.target.value)} aria-label={T("Intake")}>
           <option value="">{T("Any intake")}</option>
           {intakeOptions.map((intake) => <option key={intake} value={intake}>{intake}</option>)}
@@ -2892,6 +2969,11 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
         <select className="lead-filter" value={gradeFilter} onChange={(e) => setGradeFilter(e.target.value)} aria-label={T("Grade")}>
           <option value="">{T("Any grade")}</option>
           {gradeOptions.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
+        </select>
+        <select className="lead-filter" value={inPersonFilter} onChange={(e) => setInPersonFilter(e.target.value)} aria-label={T("Came in person")}>
+          <option value="">{T("All visits")}</option>
+          <option value="yes">{T("Came in person")}</option>
+          <option value="no">{T("Not in person")}</option>
         </select>
         <span className="fbar-n">{T(rows.length === 1 ? "{n} lead" : "{n} leads", { n: rows.length })}</span>
       </div>
@@ -2980,6 +3062,59 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
             <div className="lp-sec">
               <h3>{T("Enquiry")}</h3>
               <dl className="props">
+                <div>
+                  <dt>{T("In person")}</dt>
+                  <dd>
+                    <button
+                      type="button"
+                      className={`switch ${sel.cameInPerson ? "on" : ""}`}
+                      role="switch"
+                      aria-checked={!!sel.cameInPerson}
+                      onClick={() => {
+                        const nextInPerson = !sel.cameInPerson;
+                        const autoRemind = nextInPerson && sel.quality === "promising" && !sel.remindAt ? addDaysStr(today, 3) : sel.remindAt;
+                        saveLead({ ...sel, cameInPerson: nextInPerson, remindAt: autoRemind }, nextInPerson ? T("Marked as came in person") : T("Marked as not in person"));
+                      }}
+                    ><span /></button>
+                  </dd>
+                </div>
+                <div>
+                  <dt>{T("Remind me")}</dt>
+                  <dd>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <select
+                        className="q-select"
+                        value={
+                          sel.remindAt === "off" ? "off"
+                            : sel.remindAt ? "custom"
+                            : (sel.cameInPerson && sel.quality === "promising") ? "auto"
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === "off") saveLead({ ...sel, remindAt: "off" }, T("Reminder turned off"));
+                          else if (v === "3d") saveLead({ ...sel, remindAt: addDaysStr(today, 3) }, T("Reminder set for 3 days"));
+                          else if (v === "7d") saveLead({ ...sel, remindAt: addDaysStr(today, 7) }, T("Reminder set for 1 week"));
+                          else if (v === "14d") saveLead({ ...sel, remindAt: addDaysStr(today, 14) }, T("Reminder set for 2 weeks"));
+                          else if (v === "custom") saveLead({ ...sel, remindAt: addDaysStr(today, 3) }, T("Pick a reminder date"));
+                          else saveLead({ ...sel, remindAt: "" }, T("Reminder cleared"));
+                        }}
+                        aria-label={T("Remind me")}
+                      >
+                        <option value="">{T("Off")}</option>
+                        <option value="3d">{T("In 3 days")}</option>
+                        <option value="7d">{T("In 1 week")}</option>
+                        <option value="14d">{T("In 2 weeks")}</option>
+                        <option value="custom">{T("Custom date")}</option>
+                        {sel.cameInPerson && sel.quality === "promising" && <option value="auto">{T("Auto (3 days)")}</option>}
+                        {sel.remindAt === "off" && <option value="off">{T("Muted")}</option>}
+                      </select>
+                      {sel.remindAt && sel.remindAt !== "off" && (
+                        <DateInput compact value={sel.remindAt} min={today} onChange={(v) => v && saveLead({ ...sel, remindAt: v }, T("Reminder date updated"))} ariaLabel={T("Reminder date")} />
+                      )}
+                    </div>
+                  </dd>
+                </div>
                 <div><dt>{T("Wants")}</dt><dd>{submittedValue("Wants") || <em className="nil">{T("Not given")}</em>}</dd></div>
                 <div><dt>{T("Education")}</dt><dd>{submittedValue("Education") || sel.education || <em className="nil">{T("Not given")}</em>}</dd></div>
                 <div><dt>{T("Funding")}</dt><dd>{getLeadFundingDisplay(sel) || <em className="nil">{T("Not given")}</em>}</dd></div>
