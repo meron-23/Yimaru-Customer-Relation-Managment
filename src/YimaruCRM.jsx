@@ -2869,7 +2869,6 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   const [intakeFilter, setIntakeFilter] = useState("");
   const [fundingFilter, setFundingFilter] = useState("");
   const [gradeFilter, setGradeFilter] = useState("");
-  const [inPersonFilter, setInPersonFilter] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [mode, setMode] = useState(null);
   const [note, setNote] = useState("");
@@ -2898,12 +2897,11 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   let rows = leads.filter((l) => inTab(l, tab));
   if (term) rows = rows.filter((l) => [l.name, l.phone, l.code, l.interestCountry, l.telegram].some((v) => (v || "").toLowerCase().includes(term)));
   if (categoryFilter === "unrated") rows = rows.filter((l) => !l.quality);
+  else if (categoryFilter === "came_in_person") rows = rows.filter((l) => !!l.cameInPerson);
   else if (categoryFilter) rows = rows.filter((l) => l.quality === categoryFilter);
   if (intakeFilter) rows = rows.filter((l) => getLeadIntake(l) === intakeFilter);
   if (fundingFilter) rows = rows.filter((l) => getLeadFundingAnswer(l).toLowerCase() === fundingFilter.toLowerCase());
   if (gradeFilter) rows = rows.filter((l) => getLeadGrade(l).toLowerCase() === gradeFilter.toLowerCase());
-  if (inPersonFilter === "yes") rows = rows.filter((l) => !!l.cameInPerson);
-  if (inPersonFilter === "no") rows = rows.filter((l) => !l.cameInPerson);
   const intakeOptions = [...new Set(leads.map(getLeadIntake).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const fundingOptions = [...new Set(leads.map(getLeadFundingAnswer).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const gradeOptions = [...new Set(leads.map(getLeadGrade).filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -2956,6 +2954,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
           {Object.entries(LEAD_QUALITY).map(([k, q]) => (
             <option key={k} value={k}>{T(q.label)}</option>
           ))}
+          <option value="came_in_person">{T("Came in person")}</option>
           <option value="unrated">{T("Not rated")}</option>
         </select>
         <select className="lead-filter" value={intakeFilter} onChange={(e) => setIntakeFilter(e.target.value)} aria-label={T("Intake")}>
@@ -2969,11 +2968,6 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
         <select className="lead-filter" value={gradeFilter} onChange={(e) => setGradeFilter(e.target.value)} aria-label={T("Grade")}>
           <option value="">{T("Any grade")}</option>
           {gradeOptions.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
-        </select>
-        <select className="lead-filter" value={inPersonFilter} onChange={(e) => setInPersonFilter(e.target.value)} aria-label={T("Came in person")}>
-          <option value="">{T("All visits")}</option>
-          <option value="yes">{T("Came in person")}</option>
-          <option value="no">{T("Not in person")}</option>
         </select>
         <span className="fbar-n">{T(rows.length === 1 ? "{n} lead" : "{n} leads", { n: rows.length })}</span>
       </div>
