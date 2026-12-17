@@ -255,12 +255,8 @@ function applyLeadCall(lead, outcome, note, author, cadence, answeredNextDate) {
   const attempts = lead.callAttempts + 1;
   if (outcome === "not_interested" || outcome === "out_of_scope") {
     status = "closed"; closeReason = outcome;
-  } else if (outcome === "answered") {
+  } else { // answered or no_answer — caller schedules next call date
     nextCallAt = answeredNextDate || addDaysStr(today, 2);
-  } else { // no_answer
-    const plan = cadence && cadence.length ? cadence : [0, 1, 3, 7, 14];
-    if (attempts >= plan.length) { status = "closed"; closeReason = "no_response"; }
-    else nextCallAt = addDaysStr(today, plan[attempts] - plan[attempts - 1] >= 0 ? plan[attempts] : 2);
   }
   return { ...lead, calls, callAttempts: attempts, status, nextCallAt, closeReason, updatedAt: nowISO() };
 }
@@ -2743,7 +2739,6 @@ const LEAD_TABS = [
   { key: "all", label: "All leads", hint: "Every enquiry, newest first", sub: "Every enquiry", hero: true },
   { key: "today", label: "Call today", hint: "Calls due today", sub: "Due today", bar: "#6E9EEA", fg: "#24508F", bg: "#DCE8FC" },
   { key: "overdue", label: "Overdue", hint: "Calls that should already have happened", sub: "Call these first", bar: "#F39A5B", fg: "#9A4A16", bg: "#FDE4D2" },
-  { key: "new", label: "Not called yet", hint: "Fresh enquiries with no call logged", sub: "Fresh enquiries", bar: "#A386E3", fg: "#55339A", bg: "#E8DDF8" },
   { key: "converted", label: "Registered", hint: "Became paying cases", sub: "Became cases", bar: "#22D3A6", fg: "#0D6650", bg: "#CDF5EA" },
   { key: "closed", label: "Closed", hint: "No response, not interested, or out of scope", sub: "No longer active", bar: "#B9B0B6", fg: "#5B5158", bg: "#EEEAEC" },
 ];
@@ -2872,7 +2867,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [mode, setMode] = useState(null);
   const [note, setNote] = useState("");
-  const [nextDate, setNextDate] = useState(addDaysStr(today, 2));
+  const [nextDate, setNextDate] = useState("");
   const [panel, setPanel] = useState(!!selId);
   const [confirmDel, setConfirmDel] = useState(false);
   const cadence = settings.cadence || [0, 1, 3, 7, 14];
@@ -2916,7 +2911,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   const calls = sel ? [...(sel.calls || [])].reverse() : [];
   const submittedFields = sel ? parseLeadNotes(sel.notes) || [] : [];
   const submittedValue = (key) => submittedFields.find((field) => field.k.toLowerCase() === key.toLowerCase())?.v || "";
-  useEffect(() => { setMode(null); setNote(""); setConfirmDel(false); setDetailsOpen(false); }, [sel?.id]);
+  useEffect(() => { setMode(null); setNote(""); setNextDate(""); setConfirmDel(false); setDetailsOpen(false); }, [sel?.id]);
   useEffect(() => { if (!selId && rows[0] && typeof window !== "undefined" && window.innerWidth > 1100) setSel(rows[0].id); }, [tab]);
 
   function nextLabel(l) {
@@ -2931,9 +2926,10 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   }
   function log(outcome) {
     if (!sel) return;
-    const updated = applyLeadCall(sel, outcome, note.trim(), me, cadence, outcome === "answered" ? nextDate : undefined);
-    saveLead(updated, outcome === "answered" ? T("Call logged, follow-up booked") : outcome === "no_answer" ? T("No answer logged, next call booked") : T("Lead closed"));
-    setNote(""); setMode(null);
+    if ((outcome === "answered" || outcome === "no_answer") && !nextDate) return;
+    const updated = applyLeadCall(sel, outcome, note.trim(), me, cadence, (outcome === "answered" || outcome === "no_answer") ? nextDate : undefined);
+    saveLead(updated, (outcome === "answered" || outcome === "no_answer") ? T("Call logged, follow-up booked") : T("Lead closed"));
+    setNote(""); setNextDate(""); setMode(null);
   }
   const pick = (id) => { setSel(id); setPanel(true); };
   const tg = sel?.telegram ? `https://t.me/${sel.telegram.replace(/^@/, "")}` : null;
@@ -3040,14 +3036,14 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
                 {mode === null ? (
                   <div className="lp-btns">
                     <button className="btn ob-ok" onClick={() => setMode("answered")}><Icon name="check" />{T("Talked, call again")}</button>
-                    <button className="btn" onClick={() => log("no_answer")}><Icon name="clock" />{T("No answer")}</button>
+                    <button className="btn" onClick={() => setMode("no_answer")}><Icon name="clock" />{T("No answer")}</button>
                     <button className="btn" onClick={() => log("not_interested")}><Icon name="close" />{T("Not interested")}</button>
                     <button className="btn" onClick={() => log("out_of_scope")}><Icon name="flag" />{T("Out of scope")}</button>
                   </div>
                 ) : (
                   <div className="lp-ans">
-                    <Field label={T("Next call on")}><DateInput value={nextDate} min={today} onChange={(v) => v && setNextDate(v)} /></Field>
-                    <div className="row-btn"><button className="btn" onClick={() => setMode(null)}>{T("Cancel")}</button><button className="btn primary" onClick={() => log("answered")}>{T("Save call")}</button></div>
+                    <Field label={T("Next call on")}><DateInput value={nextDate} min={today} onChange={(v) => setNextDate(v || "")} /></Field>
+                    <div className="row-btn"><button className="btn" onClick={() => { setMode(null); setNextDate(""); }}>{T("Cancel")}</button><button className="btn primary" disabled={!nextDate} onClick={() => log(mode)}>{T("Save call")}</button></div>
                   </div>
                 )}
               </div>
