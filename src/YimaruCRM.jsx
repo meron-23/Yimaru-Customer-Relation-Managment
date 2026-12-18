@@ -2889,8 +2889,13 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   };
   const tabs = LEAD_TABS.map((t) => ({ ...t, label: T(t.label), hint: T(t.hint), sub: T(t.sub), count: leads.filter((l) => inTab(l, t.key)).length }));
   const term = q.trim().toLowerCase();
+  const isDigitSearch = /^\d+$/.test(term);
   let rows = leads.filter((l) => inTab(l, tab));
-  if (term) rows = rows.filter((l) => [l.name, l.phone, l.code, l.interestCountry, l.telegram].some((v) => (v || "").toLowerCase().includes(term)));
+  if (term) rows = rows.filter((l) =>
+    isDigitSearch
+      ? (l.phone || "").replace(/\D/g, "").endsWith(term)
+      : [l.name, l.phone, l.code, l.interestCountry, l.telegram].some((v) => (v || "").toLowerCase().includes(term))
+  );
   if (categoryFilter === "unrated") rows = rows.filter((l) => !l.quality);
   else if (categoryFilter === "came_in_person") rows = rows.filter((l) => !!l.cameInPerson);
   else if (categoryFilter) rows = rows.filter((l) => l.quality === categoryFilter);
