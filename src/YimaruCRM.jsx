@@ -2917,15 +2917,17 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   function nextLabel(l) {
     if (l.status === "converted") return T("Registered as {id}", { id: l.convertedCaseId || T("a case") });
     if (l.status === "closed") return T(CLOSE_REASONS[l.closeReason] || "Closed");
-    const n = l.callAttempts + 1, last = n >= maxCalls;
     const d = l.nextCallAt;
-    const call = last ? T("Call {n}, the last one", { n }) : T("Call {n}", { n });
-    if (d < today) return T("{c}, was due {d}", { c: call, d: dayWord(d) });
-    if (d === today) return l.callAttempts === 0 ? T("First call, today") : T("{c}, today", { c: call });
-    return (d === addDaysStr(today, 1) ? T("{c}, tomorrow", { c: call }) : T("{c} on {d}", { c: call, d: dmy(d) }));
+    if (!d) return l.callAttempts === 0 ? T("First call") : T("No next call set");
+    if (l.callAttempts === 0) {
+      if (d < today) return T("First call, was due {d}", { d: dayWord(d) });
+      if (d === today) return T("First call, today");
+      return T("First call on {d}", { d: dmy(d) });
+    }
+    return T("Next call on {d}", { d: dmy(d) });
   }
   function log(outcome) {
-    if (!sel) return;
+    if (!sel || !sel.quality) return;
     if ((outcome === "answered" || outcome === "no_answer") && !nextDate) return;
     const updated = applyLeadCall(sel, outcome, note.trim(), me, cadence, (outcome === "answered" || outcome === "no_answer") ? nextDate : undefined);
     saveLead(updated, (outcome === "answered" || outcome === "no_answer") ? T("Call logged, follow-up booked") : T("Lead closed"));
@@ -2997,7 +2999,9 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
                             </i>
                           </span>
                           <span className="ldr-int"><Icon name="globe" /><span>{l.interestCountry ? T(l.interestCountry) : T("Not sure yet")}</span>{l.interestPackage && <em className={`pkgtag ${l.interestPackage}`}>{T(PACKAGE_LABEL[l.interestPackage])}</em>}</span>
-                          <span className="ldr-calls" title={T("{a} of {b} calls made", { a: l.callAttempts, b: maxCalls })}><span className="dots">{Array.from({ length: maxCalls }, (_, i) => <i key={i} className={i < l.callAttempts ? "on" : ""} />)}</span></span>
+                          <span className="ldr-calls" style={{ fontSize: 12, fontWeight: 600, color: l.callAttempts > 0 ? "#227A54" : "var(--ink4)", whiteSpace: "nowrap" }}>
+                            {l.callAttempts > 0 ? `${T("First Call")} ✅` : T("First Call")}
+                          </span>
                           <span className="ldr-next"><Pill tone={LEAD_STATE[st][1]}>{T(LEAD_STATE[st][0])}</Pill><i>{nextLabel(l)}</i></span>
                           <Icon name="right" />
                         </button>
@@ -3021,7 +3025,9 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
             <div className={`lp-next s-${stateOf(sel)}`}>
               <Pill tone={LEAD_STATE[stateOf(sel)][1]}>{T(LEAD_STATE[stateOf(sel)][0])}</Pill>
               <span>{nextLabel(sel)}</span>
-              <span className="dots">{Array.from({ length: maxCalls }, (_, i) => <i key={i} className={i < sel.callAttempts ? "on" : ""} />)}</span>
+              <span style={{ fontSize: 12, fontWeight: 600, color: sel.callAttempts > 0 ? "#227A54" : "var(--ink4)", marginLeft: "auto", whiteSpace: "nowrap" }}>
+                {sel.callAttempts > 0 ? `${T("First Call")} ✅` : T("First Call")}
+              </span>
             </div>
             <div className="lp-cta">
               {sel.phone ? <a className="btn" href={`tel:${sel.phone}`}><Icon name="phone" />{T("Call")}</a> : <span className="btn" aria-disabled="true"><Icon name="phone" />{T("No phone")}</span>}
@@ -3032,18 +3038,19 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
             {sel.status === "open" && (
               <div className="lp-log">
                 <h3>{T("Log call {n}", { n: sel.callAttempts + 1 })}</h3>
+                {!sel.quality && <p className="warnline" style={{ marginBottom: 8 }}><Icon name="flag" />{T("Select a category (Promising, Moderate, or Not promising) below before logging a call.")}</p>}
                 <input className="inp" placeholder={T("What happened? (optional)")} value={note} onChange={(e) => setNote(e.target.value)} />
                 {mode === null ? (
                   <div className="lp-btns">
-                    <button className="btn ob-ok" onClick={() => setMode("answered")}><Icon name="check" />{T("Talked, call again")}</button>
-                    <button className="btn" onClick={() => setMode("no_answer")}><Icon name="clock" />{T("No answer")}</button>
-                    <button className="btn" onClick={() => log("not_interested")}><Icon name="close" />{T("Not interested")}</button>
-                    <button className="btn" onClick={() => log("out_of_scope")}><Icon name="flag" />{T("Out of scope")}</button>
+                    <button className="btn ob-ok" disabled={!sel.quality} onClick={() => setMode("answered")}><Icon name="check" />{T("Talked, call again")}</button>
+                    <button className="btn" disabled={!sel.quality} onClick={() => setMode("no_answer")}><Icon name="clock" />{T("No answer")}</button>
+                    <button className="btn" disabled={!sel.quality} onClick={() => log("not_interested")}><Icon name="close" />{T("Not interested")}</button>
+                    <button className="btn" disabled={!sel.quality} onClick={() => log("out_of_scope")}><Icon name="flag" />{T("Out of scope")}</button>
                   </div>
                 ) : (
                   <div className="lp-ans">
                     <Field label={T("Next call on")}><DateInput value={nextDate} min={today} onChange={(v) => setNextDate(v || "")} /></Field>
-                    <div className="row-btn"><button className="btn" onClick={() => { setMode(null); setNextDate(""); }}>{T("Cancel")}</button><button className="btn primary" disabled={!nextDate} onClick={() => log(mode)}>{T("Save call")}</button></div>
+                    <div className="row-btn"><button className="btn" onClick={() => { setMode(null); setNextDate(""); }}>{T("Cancel")}</button><button className="btn primary" disabled={!nextDate || !sel.quality} onClick={() => log(mode)}>{T("Save call")}</button></div>
                   </div>
                 )}
               </div>
