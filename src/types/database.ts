@@ -8,15 +8,27 @@ export type Json = string | number | boolean | null | { [key: string]: Json } | 
 export interface Database {
   public: {
     Tables: {
-      users: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      students: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      payments: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      applications: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      activity: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      leads: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      lead_calls: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      settings: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
-      destination_prices: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown> };
+      crm_records: {
+        Row: { collection: 'students' | 'leads' | 'country_guide' | 'settings'; id: string; payload: Json; updated_at: string };
+        Insert: { collection: 'students' | 'leads' | 'country_guide' | 'settings'; id: string; payload: Json; updated_at?: string };
+        Update: { collection?: 'students' | 'leads' | 'country_guide' | 'settings'; id?: string; payload?: Json; updated_at?: string };
+        Relationships: [];
+      };
+      crm_profiles: {
+        Row: { id: string; email: string; full_name: string; role: 'partner' | 'staff'; active: boolean; created_at: string };
+        Insert: { id: string; email: string; full_name?: string; role?: 'partner' | 'staff'; active?: boolean; created_at?: string };
+        Update: { id?: string; email?: string; full_name?: string; role?: 'partner' | 'staff'; active?: boolean; created_at?: string };
+        Relationships: [];
+      };
+      users: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      students: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      payments: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      applications: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      activity: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      leads: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      lead_calls: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      settings: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
+      destination_prices: { Row: Record<string, unknown>; Insert: Record<string, unknown>; Update: Record<string, unknown>; Relationships: [] };
     };
     Views: Record<string, never>;
     Functions: Record<string, never>;

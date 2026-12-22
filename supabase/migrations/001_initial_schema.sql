@@ -1,7 +1,7 @@
 -- ============================================================
--- Yimaru CRM — Database schema (Supabase / PostgreSQL)
--- Spec §4 — 9 tables
--- Run this in the Supabase SQL editor or via supabase db push
+-- Legacy normalized schema draft; the active CRM uses the document-compatible
+-- crm_records and crm_profiles schema in 002_crm_records_auth.sql.
+-- Do not apply this file to a new project for the current app.
 -- ============================================================
 
 -- Enable UUID generation

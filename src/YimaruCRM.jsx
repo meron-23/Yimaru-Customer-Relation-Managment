@@ -2,28 +2,25 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import ExcelJS from "exceljs";
 import {
-  isFirebaseConfigured,
-  loadStudentsFromFirestore,
-  saveStudentToFirestore,
-  deleteStudentFromFirestore,
-  loadLeadsFromFirestore,
-  saveLeadToFirestore,
-  deleteLeadFromFirestore,
-  loadSettingsFromFirestore,
-  saveSettingsToFirestore,
-  loadUsersFromFirestore,
-  saveUsersToFirestore,
-  deleteUserFromFirestore,
-  subscribeToStudents,
-  subscribeToLeads
-} from "./lib/firebase";
+  deleteCRMRecord,
+  getCurrentAuthUser,
+  isSupabaseConfigured,
+  loadCRMProfiles,
+  loadCRMRecords,
+  saveCRMRecord,
+  signInWithPassword,
+  signOut,
+  subscribeToAuthChanges,
+  subscribeToCRMRecords,
+  updateCRMProfile
+} from "./lib/supabase";
+import { mergeLeadMaps } from "./lib/lead-persistence";
 import {
   syncStudentToGoogleSheets,
   syncLeadToGoogleSheets,
   deleteLeadFromGoogleSheets,
   deleteStudentFromGoogleSheets
 } from "./lib/google-sheets";
-import { mergeLeadMaps } from "./lib/lead-persistence";
 
 /* ---------- Language (English / Amharic) ----------
    LANG is set by the App on every render; T() looks a phrase up in AM.
@@ -134,20 +131,9 @@ const COUNTRIES = [
   "USA", "Canada", "Australia", "New Zealand", "China", "India", "Malaysia",
   "Turkey", "Dubai (UAE)", "Russia", "South Korea", "Japan", "Rwanda", "Other",
 ];
-// Users: named logins with their own username + password.
 // Partners see everything (incl. Settings); staff work cases but not Settings.
-function seedUsers() {
-  return [
-    { id: uid(), fullName: "Ammanuel Esrael", username: "amman", role: "partner", pw: "Yimaru-2026", active: true },
-    { id: uid(), fullName: "Endrias", username: "endrias", role: "partner", pw: "Endrias-2026", active: true },
-  ];
-}
 const isPartnerRole = (r) => r === "partner";
 const ROLE_LABEL = { partner: "Partner", staff: "Staff" };
-function randomPw() {
-  const n = Math.floor(1000 + Math.random() * 9000);
-  return `Yimaru-${n}`;
-}
 const FUNDING = [
   { key: "scholarship", label: "Scholarship", cls: "b-teal" },
   { key: "self", label: "Self-sponsored", cls: "b-amber" },
@@ -174,10 +160,15 @@ const SOURCES = ["Facebook / Instagram", "TikTok", "Telegram", "WhatsApp", "Refe
 
 /* ---------- Storage keys ---------- */
 const K_STUDENTS = "yim:students";
-const K_USERS = "yim:users";
-const K_SESSION = "yim:session";
 const K_LEADS = "yim:leads";
 const K_SETTINGS = "yim:settings";
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
 
 /* ---------- Settings ---------- */
 const DEFAULT_DESTINATIONS = ["Italy", "Germany", "Hungary", "Austria", "Canada", "USA", "UK", "Cyprus"];
@@ -566,37 +557,37 @@ function nextCaseId(map) {
 }
 
 async function sGet(key, shared) {
-  if (isFirebaseConfigured() && shared) {
+  if (isSupabaseConfigured() && shared) {
+    const cache = (data) => {
+      const serialized = data == null ? null : JSON.stringify(data);
+      try {
+        if (serialized == null) localStorage.removeItem("yimcrm:" + key);
+        else localStorage.setItem("yimcrm:" + key, serialized);
+      } catch {}
+      return serialized;
+    };
     if (key === K_STUDENTS) {
-      const data = await loadStudentsFromFirestore();
-      return Object.keys(data).length > 0 ? JSON.stringify(data) : null;
+      const data = await loadCRMRecords("students");
+      return cache(data);
     }
     if (key === K_LEADS) {
-      const localRaw = (() => {
-        try { return localStorage.getItem("yimcrm:" + key); } catch { return null; }
-      })();
       let cached = {};
-      if (localRaw) {
-        try { cached = JSON.parse(localRaw); } catch {}
+      try {
+        cached = JSON.parse(localStorage.getItem("yimcrm:" + key) || "{}");
+      } catch {}
+      const remote = await loadCRMRecords("leads");
+      const data = mergeLeadMaps(remote, cached);
+      const recovered = Object.entries(data).filter(([id, lead]) => lead !== remote[id]);
+      for (const [, lead] of recovered) {
+        if (!(await saveCRMRecord("leads", lead))) {
+          console.warn("Could not recover a newer cached lead to Supabase.");
+        }
       }
-
-      const remote = await loadLeadsFromFirestore();
-      if (remote === null) return localRaw;
-
-      const merged = mergeLeadMaps(remote, cached);
-      const recovered = Object.entries(merged).filter(([id, lead]) => lead !== remote[id]);
-      if (recovered.length) {
-        await Promise.all(recovered.map(([, lead]) => saveLeadToFirestore(lead)));
-      }
-      return Object.keys(merged).length > 0 ? JSON.stringify(merged) : null;
+      return cache(data);
     }
     if (key === K_SETTINGS) {
-      const data = await loadSettingsFromFirestore();
-      return data ? JSON.stringify(data) : null;
-    }
-    if (key === K_USERS) {
-      const data = await loadUsersFromFirestore();
-      return data && data.length > 0 ? JSON.stringify(data) : null;
+      const data = await loadCRMRecords("settings");
+      return cache(data.general || null);
     }
   }
   try {
@@ -608,34 +599,32 @@ async function sGet(key, shared) {
 
 async function sSet(key, value, shared) {
   let syncSucceeded = true;
+  let previousValue = null;
+  try { previousValue = localStorage.getItem("yimcrm:" + key); } catch {}
   try {
     localStorage.setItem("yimcrm:" + key, value);
   } catch {}
-  if (isFirebaseConfigured() && shared) {
+  if (isSupabaseConfigured() && shared) {
     try {
       const parsed = JSON.parse(value);
-      if (key === K_STUDENTS) {
-        if (parsed && typeof parsed === "object") {
-          for (const s of Object.values(parsed)) {
-            if (s && (s.id || s.fullName)) await saveStudentToFirestore(s);
+      if (key === K_STUDENTS || key === K_LEADS) {
+        const collectionName = key === K_STUDENTS ? "students" : "leads";
+        const previous = previousValue ? JSON.parse(previousValue) : {};
+        const current = parsed && typeof parsed === "object" ? parsed : {};
+        for (const [id, record] of Object.entries(current)) {
+          if (stableJson(previous[id]) !== stableJson(record)) {
+            if (!(await saveCRMRecord(collectionName, { ...record, id }))) syncSucceeded = false;
           }
         }
-      } else if (key === K_LEADS) {
-        if (parsed && typeof parsed === "object") {
-          for (const l of Object.values(parsed)) {
-            if (l && (l.id || l.name) && !(await saveLeadToFirestore(l))) syncSucceeded = false;
-          }
+        for (const id of Object.keys(previous)) {
+          if (!(id in current) && !(await deleteCRMRecord(collectionName, id))) syncSucceeded = false;
         }
       } else if (key === K_SETTINGS) {
-        await saveSettingsToFirestore(parsed);
-      } else if (key === K_USERS) {
-        if (Array.isArray(parsed)) {
-          await saveUsersToFirestore(parsed);
-        }
+        if (!(await saveCRMRecord("settings", { ...parsed, id: "general" }))) syncSucceeded = false;
       }
     } catch (e) {
       syncSucceeded = false;
-      console.warn("Error syncing to Firestore:", e);
+      console.warn("Error syncing to Supabase:", e);
     }
   }
   return syncSucceeded;
@@ -1089,27 +1078,6 @@ const K_LANG = "yim:lang";
 function readLangLocal() { try { return localStorage.getItem(K_LANG); } catch { return null; } }
 function writeLangLocal(v) { try { localStorage.setItem(K_LANG, v); } catch {} }
 
-// Make sure saved logins are usable: every user has a username and password, and the two
-// partner accounts exist (older saves sometimes lacked them, which locked everyone out).
-function healUsers(list) {
-  let u = Array.isArray(list) ? list.filter((x) => x && typeof x === "object") : [];
-  if (!u.length) return seedUsers();
-  let changed = u.length !== (list || []).length;
-  const seeds = seedUsers();
-  u = u.map((x) => {
-    const seed = seeds.find((s) => s.username === String(x.username || "").trim().toLowerCase());
-    if (!x.username || typeof x.pw !== "string" || !x.pw.trim() || !x.id) {
-      changed = true;
-      return { ...x, id: x.id || uid(), username: x.username || (seed ? seed.username : String(x.fullName || "user").split(" ")[0].toLowerCase()), pw: (typeof x.pw === "string" && x.pw.trim()) ? x.pw : seed ? seed.pw : randomPw(), role: x.role || "staff" };
-    }
-    return x;
-  });
-  seeds.forEach((s) => {
-    if (!u.some((x) => String(x.username).toLowerCase() === s.username)) { u.push(s); changed = true; }
-  });
-  return changed ? u : list;
-}
-
 export default function App() {
   const [lang, setLangState] = useState(() => (readLangLocal() === "am" ? "am" : "en"));
   LANG = lang; // every T() call in this render uses the chosen language
@@ -1118,6 +1086,7 @@ export default function App() {
   const [settings, setSettings] = useState(defaultSettings());
   const [users, setUsers] = useState([]);
   const [meId, setMeId] = useState(null);
+  const [authUserId, setAuthUserId] = useState(null);
   const [view, setView] = useState("dash");
   const [selId, setSelId] = useState(null);
   const [selLead, setSelLead] = useState(null);
@@ -1160,68 +1129,117 @@ export default function App() {
   }, []);
   useEffect(() => { try { document.documentElement.lang = lang === "am" ? "am" : "en"; } catch {} }, [lang]);
 
-  /* ---- load ---- */
+  /* ---- Supabase auth and initial data load ---- */
   useEffect(() => {
-    (async () => {
-      const savedLang = await sGet(K_LANG, false);
-      if (savedLang === "am" || savedLang === "en") { setLangState(savedLang); writeLangLocal(savedLang); }
-      let u = null;
-      const rawUsers = await sGet(K_USERS, true);
-      if (rawUsers) { try { u = JSON.parse(rawUsers); } catch {} }
-      const healed = healUsers(u);
-      if (healed !== u) { u = healed; await sSet(K_USERS, JSON.stringify(u), true); }
-      setUsers(u); setAuthReady(true);
-      const rawSess = await sGet(K_SESSION, false);
-      if (rawSess) { try { const j = JSON.parse(rawSess); if (j.userId && u.some((x) => x.id === j.userId)) setMeId(j.userId); } catch {} }
+    let active = true;
+    const savedLang = readLangLocal();
+    if (savedLang === "am" || savedLang === "en") setLangState(savedLang);
 
-      let stuMap = null, leadMap = null;
-      const raw = await sGet(K_STUDENTS, true);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          stuMap = {};
-          Object.entries(parsed).forEach(([id, s]) => { stuMap[id] = migrateStudent(s); });
-        } catch {}
-      }
-      const rawLeads = await sGet(K_LEADS, true);
-      if (rawLeads) { try { leadMap = JSON.parse(rawLeads); } catch {} }
-
-      // DO NOT SEED FAKE DATA: Start clean with empty objects if no database records exist
-      if (!stuMap) stuMap = {};
-      if (!leadMap) leadMap = {};
-
-      setStudents(stuMap); setLeads(leadMap);
-      const rawSet = await sGet(K_SETTINGS, true);
-      if (rawSet) { try { setSettings(tidySettings({ ...defaultSettings(), ...JSON.parse(rawSet) })); } catch {} }
+    if (!isSupabaseConfigured()) {
+      setAuthReady(true);
       setLoading(false);
-    })();
-  }, []);
+      return () => { active = false; };
+    }
 
-  // Real-time listener for Firestore changes
-  useEffect(() => {
-    if (!isFirebaseConfigured()) return;
-    const unsubStudents = subscribeToStudents((fresh) => {
-      if (fresh) {
-        const migrated = {};
-        Object.entries(fresh).forEach(([id, s]) => { migrated[id] = migrateStudent(s); });
-        setStudents(migrated);
-      }
+    const unsubscribe = subscribeToAuthChanges((user) => {
+      if (!active) return;
+      setAuthUserId(user?.id || null);
+      setAuthReady(true);
     });
-    const unsubLeads = subscribeToLeads((fresh) => {
-      if (fresh) {
-        let cached = {};
-        try {
-          const localRaw = localStorage.getItem("yimcrm:" + K_LEADS);
-          if (localRaw) cached = JSON.parse(localRaw);
-        } catch {}
-        setLeads(mergeLeadMaps(fresh, cached));
-      }
-    });
+    getCurrentAuthUser()
+      .then((user) => {
+        if (active) {
+          setAuthUserId(user?.id || null);
+          setAuthReady(true);
+        }
+      })
+      .catch((error) => {
+        console.error("Could not restore Supabase session:", error);
+        if (active) {
+          setStoreOk(false);
+          setAuthReady(true);
+          setLoading(false);
+        }
+      });
+
     return () => {
-      if (unsubStudents) unsubStudents();
-      if (unsubLeads) unsubLeads();
+      active = false;
+      unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!authReady) return undefined;
+    if (!authUserId) {
+      setMeId(null);
+      setUsers([]);
+      setLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    setLoading(true);
+    (async () => {
+      try {
+        const profiles = await loadCRMProfiles();
+        const current = profiles.find((profile) => profile.id === authUserId);
+        if (!current || !current.active) {
+          setUsers(profiles);
+          setMeId(null);
+          await signOut();
+          if (active) flash(T("This account is disabled or not set up for the CRM."), "error", 6000);
+          return;
+        }
+        setUsers(profiles);
+        setMeId(authUserId);
+
+        const [rawStudents, rawLeads, rawSettings] = await Promise.all([
+          sGet(K_STUDENTS, true),
+          sGet(K_LEADS, true),
+          sGet(K_SETTINGS, true)
+        ]);
+        if (!active) return;
+        const studentMap = {};
+        if (rawStudents) {
+          Object.entries(JSON.parse(rawStudents)).forEach(([id, student]) => {
+            studentMap[id] = migrateStudent(student);
+          });
+        }
+        setStudents(studentMap);
+        setLeads(rawLeads ? JSON.parse(rawLeads) : {});
+        setSettings(rawSettings ? tidySettings({ ...defaultSettings(), ...JSON.parse(rawSettings) }) : defaultSettings());
+        setStoreOk(true);
+      } catch (error) {
+        console.error("Could not load CRM data from Supabase:", error);
+        if (active) {
+          setStoreOk(false);
+          flash(T("Could not load data from Supabase. Check the project setup and try again."), "error", 8000);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => { active = false; };
+  }, [authReady, authUserId]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured() || !meId) return undefined;
+    const unsubscribeStudents = subscribeToCRMRecords("students", (fresh) => {
+      const migrated = {};
+      Object.entries(fresh).forEach(([id, student]) => { migrated[id] = migrateStudent(student); });
+      setStudents(migrated);
+    });
+    const unsubscribeLeads = subscribeToCRMRecords("leads", (fresh) => {
+      let cached = {};
+      try { cached = JSON.parse(localStorage.getItem("yimcrm:" + K_LEADS) || "{}"); } catch {}
+      setLeads(mergeLeadMaps(fresh, cached));
+    });
+    return () => {
+      unsubscribeStudents();
+      unsubscribeLeads();
+    };
+  }, [meId]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -1232,42 +1250,39 @@ export default function App() {
   }, []);
 
   /* ---- auth ---- */
-  async function login(username, pw) {
-    const uname = String(username || "").trim().toLowerCase().replace(/^@/, "");
-    const pass = String(pw || "").trim();
-    let list = users;
-    const raw = await sGet(K_USERS, true);
-    if (raw) { try { const fresh = healUsers(JSON.parse(raw)); if (fresh.length) { list = fresh; setUsers(fresh); } } catch {} }
-    const u = list.find((x) => String(x.username || "").trim().toLowerCase() === uname && x.active !== false);
-    if (!u || String(u.pw || "").trim() !== pass) return false;
-    setMeId(u.id);
-    await sSet(K_SESSION, JSON.stringify({ userId: u.id, at: nowISO() }), false);
-    return true;
+  async function login(email, password) {
+    try {
+      await signInWithPassword(String(email || "").trim().toLowerCase(), String(password || ""));
+      return true;
+    } catch (error) {
+      console.warn("Supabase sign-in failed:", error);
+      return false;
+    }
   }
   async function logout() {
-    setMeId(null); setView("dash"); setSelId(null);
-    await sSet(K_SESSION, JSON.stringify({}), false);
-  }
-  async function saveUsers(next, msg) {
-    setUsers(next); await sSet(K_USERS, JSON.stringify(next), true); if (msg) flash(msg);
-  }
-  function addUser(data) {
-    const u = { id: uid(), active: true, ...data };
-    saveUsers([...users, u], T("Login created for {n}", { n: u.fullName || u.username }));
-  }
-  function updateUser(id, fields, msg) { saveUsers(users.map((u) => u.id === id ? { ...u, ...fields } : u), msg); }
-  async function removeUser(id) {
-    if (isFirebaseConfigured()) {
-      await deleteUserFromFirestore(id);
+    try {
+      await signOut();
+      setMeId(null); setView("dash"); setSelId(null);
+    } catch (error) {
+      console.error("Could not sign out from Supabase:", error);
+      flash(T("Could not sign out. Please try again."), "error");
     }
-    await saveUsers(users.filter((u) => u.id !== id), T("Login removed"));
   }
-
+  async function updateUser(id, fields, msg) {
+    const updated = users.find((user) => user.id === id);
+    if (!updated || !(await updateCRMProfile(id, { ...updated, ...fields }))) {
+      flash(T("Could not update the team profile in Supabase."), "error", 6000);
+      return;
+    }
+    setUsers((current) => current.map((user) => user.id === id ? { ...user, ...fields } : user));
+    if (msg) flash(msg);
+  }
   /* ---- persistence ---- */
   async function persist(next, msg) {
     setStudents(next);
-    await sSet(K_STUDENTS, JSON.stringify(next), true);
-    if (msg) flash(msg);
+    const synced = await sSet(K_STUDENTS, JSON.stringify(next), true);
+    if (!synced) flash(T("Supabase update failed. Check your connection or database permissions."), "error", 6000);
+    else if (msg) flash(msg);
   }
 
   function detectStudentChanges(oldStu, newStu, author) {
@@ -1395,9 +1410,6 @@ export default function App() {
     syncStudentToGoogleSheets(merged[stu.id]);
   }
   async function removeStudent(id) {
-    if (isFirebaseConfigured()) {
-      await deleteStudentFromFirestore(id);
-    }
     const latestRaw = await sGet(K_STUDENTS, true);
     let latest = students;
     if (latestRaw) { try { latest = JSON.parse(latestRaw); } catch {} }
@@ -1410,7 +1422,7 @@ export default function App() {
     setSelId(null); setView("students");
   }
   async function saveLead(lead, msg) {
-    flash(T("Saving update to Firebase..."), "info", 0);
+    flash(T("Saving update to Supabase..."), "info", 0);
     try {
       const latestRaw = await sGet(K_LEADS, true);
       let latest = leads;
@@ -1424,33 +1436,33 @@ export default function App() {
       await sSet(K_LEADS, JSON.stringify(merged), false);
       syncLeadToGoogleSheets(savedLead);
 
-      if (!isFirebaseConfigured()) {
-        flash(T("Firebase is not configured. Saved on this device only."), "error", 6000);
+      if (!isSupabaseConfigured()) {
+        flash(T("Supabase is not configured."), "error", 6000);
         return;
       }
 
-      const synced = await saveLeadToFirestore(savedLead);
+      const synced = await saveCRMRecord("leads", savedLead);
       if (!synced) {
-        flash(T("Firebase update failed. Check your connection or Firestore permissions."), "error", 6000);
+        flash(T("Supabase update failed. Check your connection or database permissions."), "error", 6000);
         return;
       }
 
-      flash(isCallUpdate ? T("Call saved to Firebase.") : isCallDelete ? T("Call deleted from Firebase.") : (msg || T("Firebase updated.")), "success", 6000);
+      flash(isCallUpdate ? T("Call saved to Supabase.") : isCallDelete ? T("Call deleted from Supabase.") : (msg || T("Supabase updated.")), "success", 6000);
     } catch (error) {
       console.error("Error saving lead update:", error);
-      flash(T("Firebase update failed. Check your connection or Firestore permissions."), "error", 6000);
+      flash(T("Supabase update failed. Check your connection or database permissions."), "error", 6000);
     }
   }
   async function removeLead(id, msg) {
-    if (isFirebaseConfigured()) {
-      await deleteLeadFromFirestore(id);
-    }
     const latestRaw = await sGet(K_LEADS, true);
     let latest = leads;
     if (latestRaw) { try { latest = JSON.parse(latestRaw); } catch {} }
     const leadToDelete = latest[id];
     const merged = { ...latest }; delete merged[id];
-    setLeads(merged); await sSet(K_LEADS, JSON.stringify(merged), true); if (msg) flash(msg);
+    setLeads(merged);
+    const synced = await sSet(K_LEADS, JSON.stringify(merged), true);
+    if (!synced) flash(T("Supabase update failed. Check your connection or database permissions."), "error", 6000);
+    else if (msg) flash(msg);
     if (leadToDelete) {
       deleteLeadFromGoogleSheets(leadToDelete.code || leadToDelete.id);
     }
@@ -1480,7 +1492,10 @@ export default function App() {
     setSelId(id); setView("detail");
   }
   async function saveSettings(next, msg) {
-    setSettings(next); await sSet(K_SETTINGS, JSON.stringify(next), true); if (msg) flash(msg);
+    setSettings(next);
+    const synced = await sSet(K_SETTINGS, JSON.stringify(next), true);
+    if (!synced) flash(T("Supabase update failed. Check your connection or database permissions."), "error", 6000);
+    else if (msg) flash(msg);
   }
 
   const list = useMemo(() => Object.values(students).sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")), [students]);
@@ -1610,9 +1625,9 @@ export default function App() {
       </header>
 
       <main className="main">
-        {!isFirebaseConfigured() && (
+        {!storeOk && (
           <div className="banner" style={{ background: "#FFF3E0", color: "#B76E00", border: "1px solid #FFE0B2", borderRadius: "10px", padding: "10px 16px", marginBottom: "16px" }}>
-            {T("Firestore is in local preview mode. Add your Firebase keys (VITE_FIREBASE_PROJECT_ID, etc.) in .env to connect to your live database.")}
+            {T("Supabase could not be reached. Changes may not be saved until the connection is restored.")}
           </div>
         )}
         {loading ? (
@@ -1640,7 +1655,7 @@ export default function App() {
           <IntakeForm users={users} onCancel={() => go({ view: "students" })} onCreate={createStudent} />
         ) : view === "settings" && amPartner ? (
           <Settings settings={settings} saveSettings={saveSettings} users={users} meId={meId}
-            addUser={addUser} updateUser={updateUser} removeUser={removeUser} />
+            updateUser={updateUser} />
         ) : view === "detail" && sel ? (
           <Detail stu={sel} users={users} settings={settings} save={saveStudent} move={moveStage} remove={removeStudent}
             addNote={addNote} back={() => go({ view: "students" })} />
@@ -3038,7 +3053,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
       closeReason,
       nextCallAt,
       updatedAt: nowISO()
-    }, T("Call deleted from Firebase."));
+    }, T("Call deleted from Supabase."));
   }
   const pick = (id) => { setSel(id); setPanel(true); };
   const tg = sel?.telegram ? `https://t.me/${sel.telegram.replace(/^@/, "")}` : null;
@@ -3366,14 +3381,14 @@ function Login({ onLogin, lang, setLang }) {
   // Read straight from the fields so browser/phone autofill always counts,
   // and don't rely on <form> submission (the artifact frame can block it).
   async function submit() {
-    const username = (userRef.current?.value || "").trim();
+    const email = (userRef.current?.value || "").trim();
     const pw = (pwRef.current?.value || "").trim();
-    if (!username || !pw) { setErr(T("Enter your username and password.")); return; }
+    if (!email || !pw) { setErr(T("Enter your email and password.")); return; }
     setBusy(true); setErr("");
     let ok = false;
-    try { ok = await onLogin(username, pw); } catch { ok = false; }
+    try { ok = await onLogin(email, pw); } catch { ok = false; }
     setBusy(false);
-    if (!ok) setErr(T("That username and password don’t match an active login. Check both and try again."));
+    if (!ok) setErr(T("That email and password don’t match an active login. Check both and try again."));
   }
   const onKey = (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } };
   return (
@@ -3393,8 +3408,9 @@ function Login({ onLogin, lang, setLang }) {
       <div className="login-card" role="form" aria-label={T("Sign in")}>
         <div className="lc-top"><img className="login-mark" src={LOGO_MARK} alt="" /><LangSwitch lang={lang} setLang={setLang} /></div>
         <h1>{T("Sign in")}</h1>
-        <p className="login-sub">{T("Use the username and password a partner set up for you.")}</p>
-        <Field label={T("Username")}><input ref={userRef} name="username" autoComplete="username" autoFocus autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder={T("e.g. amman")} onKeyDown={onKey} onInput={() => setErr("")} /></Field>
+        <p className="login-sub">{T("Sign in with the email and password set up for you in Supabase.")}</p>
+        {!isSupabaseConfigured() && <p className="login-err" role="alert">{T("Supabase is not configured. Add the project URL and publishable key to .env.")}</p>}
+        <Field label={T("Email")}><input ref={userRef} name="email" type="email" autoComplete="username" autoFocus autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="name@example.com" onKeyDown={onKey} onInput={() => setErr("")} /></Field>
         <Field label={T("Password")}>
           <span className="pwbox">
             <input ref={pwRef} name="password" autoComplete="current-password" type={show ? "text" : "password"} autoCapitalize="none" autoCorrect="off" spellCheck={false} onKeyDown={onKey} onInput={() => setErr("")} />
@@ -3402,8 +3418,8 @@ function Login({ onLogin, lang, setLang }) {
           </span>
         </Field>
         {err && <p className="login-err" role="alert"><Icon name="alert" />{err}</p>}
-        <button type="button" className="btn primary wide" disabled={busy} onClick={submit}>{busy ? T("Signing in…") : T("Sign in")}</button>
-        <p className="login-foot">{T("Forgot your password? Ask a partner to show or reset it in Settings.")}</p>
+        <button type="button" className="btn primary wide" disabled={busy || !isSupabaseConfigured()} onClick={submit}>{busy ? T("Signing in…") : T("Sign in")}</button>
+        <p className="login-foot">{T("Forgot your password? Use the password reset flow configured by your Supabase administrator.")}</p>
       </div>
     </div>
   );
@@ -3416,11 +3432,11 @@ const SET_SECTIONS = [
   ["business", "Business", "tag"],
   ["packages", "Packages", "book"],
   ["countries", "Destination prices", "globe"],
-  ["team", "Team and logins", "users"],
+  ["team", "Team and access", "users"],
   ["followup", "Lead follow-up", "phone"],
 ];
 
-function Settings({ settings, saveSettings, users, meId, addUser, updateUser, removeUser }) {
+function Settings({ settings, saveSettings, users, meId, updateUser }) {
   const [sec, setSec] = useState("business");
   const [f, setF] = useState(settings);
   const [cad, setCad] = useState(settings.cadence || [0, 1, 3, 7, 14]);
@@ -3428,10 +3444,6 @@ function Settings({ settings, saveSettings, users, meId, addUser, updateUser, re
   const [addErr, setAddErr] = useState("");
   const [customName, setCustomName] = useState("");
   const [showAllC, setShowAllC] = useState(false);
-  const [nu, setNu] = useState({ fullName: "", username: "", role: "staff", pw: randomPw() });
-  const [nuErr, setNuErr] = useState("");
-  const [reveal, setReveal] = useState({});
-  const [confirmRm, setConfirmRm] = useState(null);
   useEffect(() => { setF(settings); setCad(settings.cadence || [0, 1, 3, 7, 14]); }, [settings]);
 
   const dirty = JSON.stringify({ ...f, cadence: cad }) !== JSON.stringify({ ...settings, cadence: settings.cadence || [0, 1, 3, 7, 14] });
@@ -3451,15 +3463,6 @@ function Settings({ settings, saveSettings, users, meId, addUser, updateUser, re
     setCustomName(""); setAdding(false); setAddErr("");
     if (list.length + 1 > LIMIT) setShowAllC(true);
   }
-  function createLogin() {
-    const uname = nu.username.trim().toLowerCase().replace(/\s+/g, "");
-    if (!nu.fullName.trim()) { setNuErr(T("Add the person’s full name.")); return; }
-    if (!uname) { setNuErr(T("Add a username.")); return; }
-    if (users.some((u) => u.username.toLowerCase() === uname)) { setNuErr(T("The username “{u}” is already taken.", { u: uname })); return; }
-    addUser({ fullName: nu.fullName.trim(), username: uname, role: nu.role, pw: nu.pw });
-    setNu({ fullName: "", username: "", role: "staff", pw: randomPw() }); setNuErr("");
-  }
-
   return (
     <div className="pg">
       <PageHead title={T("Settings")} sub={T("Partners only. Prices, logins and how leads are followed up.")}>
@@ -3548,33 +3551,18 @@ function Settings({ settings, saveSettings, users, meId, addUser, updateUser, re
 
           {sec === "team" && (
             <section className="sp">
-              <h2>{T("Team and logins")}</h2>
-              <p className="sp-sub">{T("Everyone gets their own username and password. Partners can open Settings; staff work leads and cases. Changes here save straight away.")}</p>
+              <h2>{T("Team and access")}</h2>
+              <p className="sp-sub">{T("Accounts sign in with Supabase Auth email and password. Create or invite accounts in Supabase Dashboard → Authentication → Users. New profiles start as Staff; promote partners here. Changes here save straight away.")}</p>
               <div className="usr">
                 {users.map((u) => (
                   <div key={u.id} className="usr-r">
-                    <span className="c-who"><Avatar name={u.fullName} size={36} /><span className="who-t"><b>{u.fullName}{u.id === meId ? ` ${T("(you)")}` : ""}</b><i>@{u.username}</i></span></span>
-                    <span className="usr-pw"><code className="pwc">{reveal[u.id] ? u.pw : "••••••••"}</code><button className="linkbtn" onClick={() => setReveal((r) => ({ ...r, [u.id]: !r[u.id] }))}>{reveal[u.id] ? T("Hide") : T("Show")}</button></span>
+                    <span className="c-who"><Avatar name={u.fullName || u.email} size={36} /><span className="who-t"><b>{u.fullName || u.email}{u.id === meId ? ` ${T("(you)")}` : ""}</b><i>{u.email}</i></span></span>
                     <select className="inp" value={u.role} disabled={u.id === meId} onChange={(e) => updateUser(u.id, { role: e.target.value }, T("{n} is now {r}", { n: u.fullName, r: T(ROLE_LABEL[e.target.value]) }))}><option value="partner">{T("Partner")}</option><option value="staff">{T("Staff")}</option></select>
                     <span className="usr-sw"><button className={`switch ${u.active !== false ? "on" : ""}`} disabled={u.id === meId} role="switch" aria-checked={u.active !== false} onClick={() => updateUser(u.id, { active: u.active === false }, u.active === false ? T("{n} can sign in", { n: u.fullName }) : T("{n} can no longer sign in", { n: u.fullName }))}><span /></button><em>{u.active !== false ? T("Can sign in") : T("Blocked")}</em></span>
-                    <span className="usr-x">{u.id !== meId && (confirmRm === u.id
-                      ? <span className="dz-c inline"><button className="btn sm" onClick={() => setConfirmRm(null)}>{T("Keep")}</button><button className="btn sm danger" onClick={() => { removeUser(u.id); setConfirmRm(null); }}>{T("Remove")}</button></span>
-                      : <button className="ib" aria-label={T("Remove {c}", { c: u.fullName })} onClick={() => setConfirmRm(u.id)}><Icon name="trash" /></button>)}</span>
                   </div>
                 ))}
               </div>
-              <div className="newlogin">
-                <h3>{T("Create a login")}</h3>
-                <div className="nl-grid">
-                  <Field label={T("Full name")}><input value={nu.fullName} onChange={(e) => { setNu({ ...nu, fullName: e.target.value }); setNuErr(""); }} placeholder="Hana Bekele" /></Field>
-                  <Field label={T("Username")}><input value={nu.username} autoCapitalize="none" onChange={(e) => { setNu({ ...nu, username: e.target.value }); setNuErr(""); }} placeholder={(nu.fullName.split(" ")[0] || "hana").toLowerCase()} /></Field>
-                  <Field label={T("Role")}><select value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })}><option value="staff">{T("Staff")}</option><option value="partner">{T("Partner")}</option></select></Field>
-                  <Field label={T("Password")}><span className="pwbox"><input value={nu.pw} onChange={(e) => setNu({ ...nu, pw: e.target.value })} /><button type="button" className="ib" title={T("Generate a new password")} aria-label={T("Generate a new password")} onClick={() => setNu({ ...nu, pw: randomPw() })}><Icon name="refresh" /></button></span></Field>
-                  <button className="btn primary" onClick={createLogin}><Icon name="plus" />{T("Create login")}</button>
-                </div>
-                {nuErr && <p className="formerr"><Icon name="alert" />{nuErr}</p>}
-                <p className="muted small">{T("Share the username and password with the person directly. You can show it again here any time.")}</p>
-              </div>
+              {users.length === 0 && <p className="muted small">{T("No active Supabase profiles were found.")}</p>}
             </section>
           )}
 
@@ -5283,13 +5271,20 @@ kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:6px;background:rgb
    ============================================================ */
 const AM = {
 "(you)": "(እርስዎ)",
-"Call saved to Firebase.": "ጥሪው ወደ Firebase ተቀምጧል።",
-"Call deleted from Firebase.": "ጥሪው ከFirebase ተሰርዟል።",
+"Call saved to Supabase.": "ጥሪው ወደ Supabase ተቀምጧል።",
+"Call deleted from Supabase.": "ጥሪው ከSupabase ተሰርዟል።",
 "Delete call": "ጥሪን ሰርዝ",
-"Firebase is not configured. Saved on this device only.": "Firebase አልተዋቀረም። በዚህ መሣሪያ ላይ ብቻ ተቀምጧል።",
-"Firebase update failed. Check your connection or Firestore permissions.": "የFirebase ማዘመን አልተሳካም። ግንኙነቱን ወይም የFirestore ፈቃዶችን ያረጋግጡ።",
-"Firebase updated.": "Firebase ተዘምኗል።",
-"Saving update to Firebase...": "ዝመናው ወደ Firebase እየተቀመጠ ነው...",
+"Supabase is not configured.": "Supabase አልተዋቀረም።",
+"Supabase update failed. Check your connection or database permissions.": "የSupabase ማዘመን አልተሳካም። ግንኙነቱን ወይም የዳታቤዝ ፈቃዶችን ያረጋግጡ።",
+"Supabase updated.": "Supabase ተዘምኗል።",
+"Saving update to Supabase...": "ዝመናው ወደ Supabase እየተቀመጠ ነው...",
+"Enter your email and password.": "ኢሜይልዎንና የይለፍ ቃልዎን ያስገቡ።",
+"That email and password don’t match an active login. Check both and try again.": "ኢሜይሉና የይለፍ ቃሉ ከንቁ መግቢያ ጋር አይዛመዱም። አረጋግጠው እንደገና ይሞክሩ።",
+"Supabase is not configured. Add the project URL and publishable key to .env.": "Supabase አልተዋቀረም። የፕሮጀክቱ URL እና publishable key ወደ .env ያክሉ።",
+"This account is disabled or not set up for the CRM.": "ይህ መለያ ታግዷል ወይም ለCRM አልተዘጋጀም።",
+"Could not load data from Supabase. Check the project setup and try again.": "ከSupabase ዳታ መጫን አልተቻለም። የፕሮጀክቱን ቅንብር አረጋግጠው ይሞክሩ።",
+"Could not update the team profile in Supabase.": "የቡድን መገለጫውን በSupabase ማዘመን አልተቻለም።",
+"Could not sign out. Please try again.": "ከመለያ መውጣት አልተቻለም። እንደገና ይሞክሩ።",
 "Enter your username and password.": "የተጠቃሚ ስምና የይለፍ ቃል ያስገቡ።",
 "verified": "ተረጋግጠዋል",
 "ready": "ዝግጁ",
