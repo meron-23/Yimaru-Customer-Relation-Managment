@@ -98,8 +98,8 @@ export async function deleteStudentFromFirestore(id: string): Promise<boolean> {
   }
 }
 
-export async function loadLeadsFromFirestore(): Promise<Record<string, any>> {
-  if (!db) return {};
+export async function loadLeadsFromFirestore(): Promise<Record<string, any> | null> {
+  if (!db) return null;
   try {
     // 1. Check collection 'leads'
     const snap = await getDocs(collection(db, 'leads'));
@@ -122,7 +122,7 @@ export async function loadLeadsFromFirestore(): Promise<Record<string, any>> {
     return {};
   } catch (e) {
     console.warn('Error loading leads from Firestore:', e);
-    return {};
+    return null;
   }
 }
 

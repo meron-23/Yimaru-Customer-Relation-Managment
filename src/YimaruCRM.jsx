@@ -23,6 +23,7 @@ import {
   deleteLeadFromGoogleSheets,
   deleteStudentFromGoogleSheets
 } from "./lib/google-sheets";
+import { mergeLeadMaps } from "./lib/lead-persistence";
 
 /* ---------- Language (English / Amharic) ----------
    LANG is set by the App on every render; T() looks a phrase up in AM.
@@ -571,8 +572,23 @@ async function sGet(key, shared) {
       return Object.keys(data).length > 0 ? JSON.stringify(data) : null;
     }
     if (key === K_LEADS) {
-      const data = await loadLeadsFromFirestore();
-      return Object.keys(data).length > 0 ? JSON.stringify(data) : null;
+      const localRaw = (() => {
+        try { return localStorage.getItem("yimcrm:" + key); } catch { return null; }
+      })();
+      let cached = {};
+      if (localRaw) {
+        try { cached = JSON.parse(localRaw); } catch {}
+      }
+
+      const remote = await loadLeadsFromFirestore();
+      if (remote === null) return localRaw;
+
+      const merged = mergeLeadMaps(remote, cached);
+      const recovered = Object.entries(merged).filter(([id, lead]) => lead !== remote[id]);
+      if (recovered.length) {
+        await Promise.all(recovered.map(([, lead]) => saveLeadToFirestore(lead)));
+      }
+      return Object.keys(merged).length > 0 ? JSON.stringify(merged) : null;
     }
     if (key === K_SETTINGS) {
       const data = await loadSettingsFromFirestore();
@@ -591,6 +607,7 @@ async function sGet(key, shared) {
 }
 
 async function sSet(key, value, shared) {
+  let syncSucceeded = true;
   try {
     localStorage.setItem("yimcrm:" + key, value);
   } catch {}
@@ -606,7 +623,7 @@ async function sSet(key, value, shared) {
       } else if (key === K_LEADS) {
         if (parsed && typeof parsed === "object") {
           for (const l of Object.values(parsed)) {
-            if (l && (l.id || l.name)) await saveLeadToFirestore(l);
+            if (l && (l.id || l.name) && !(await saveLeadToFirestore(l))) syncSucceeded = false;
           }
         }
       } else if (key === K_SETTINGS) {
@@ -617,10 +634,11 @@ async function sSet(key, value, shared) {
         }
       }
     } catch (e) {
+      syncSucceeded = false;
       console.warn("Error syncing to Firestore:", e);
     }
   }
-  return true;
+  return syncSucceeded;
 }
 
 function blankStudent(id) {
@@ -1114,6 +1132,7 @@ export default function App() {
   const [fArchived, setFArchived] = useState(false);
   const [fNeeds, setFNeeds] = useState(false);
   const [toast, setToast] = useState("");
+  const [toastType, setToastType] = useState("info");
   const [authReady, setAuthReady] = useState(false);
   const [palette, setPalette] = useState(false);
 
@@ -1122,9 +1141,9 @@ export default function App() {
   const amPartner = isPartnerRole(me?.role);
 
   const toastT = useRef(null);
-  const flash = (m) => {
-    setToast(m); clearTimeout(toastT.current);
-    toastT.current = setTimeout(() => setToast(""), 2600);
+  const flash = (m, type = "info", duration = 2600) => {
+    setToast(m); setToastType(type); clearTimeout(toastT.current);
+    toastT.current = duration > 0 ? setTimeout(() => setToast(""), duration) : null;
   };
   function setLang(v) {
     setLangState(v); writeLangLocal(v);
@@ -1190,7 +1209,12 @@ export default function App() {
     });
     const unsubLeads = subscribeToLeads((fresh) => {
       if (fresh) {
-        setLeads(fresh);
+        let cached = {};
+        try {
+          const localRaw = localStorage.getItem("yimcrm:" + K_LEADS);
+          if (localRaw) cached = JSON.parse(localRaw);
+        } catch {}
+        setLeads(mergeLeadMaps(fresh, cached));
       }
     });
     return () => {
@@ -1386,12 +1410,36 @@ export default function App() {
     setSelId(null); setView("students");
   }
   async function saveLead(lead, msg) {
-    const latestRaw = await sGet(K_LEADS, true);
-    let latest = leads;
-    if (latestRaw) { try { latest = JSON.parse(latestRaw); } catch {} }
-    const merged = { ...latest, [lead.id]: { ...lead, updatedAt: nowISO() } };
-    setLeads(merged); await sSet(K_LEADS, JSON.stringify(merged), true); if (msg) flash(msg);
-    syncLeadToGoogleSheets(merged[lead.id]);
+    flash(T("Saving update to Firebase..."), "info", 0);
+    try {
+      const latestRaw = await sGet(K_LEADS, true);
+      let latest = leads;
+      if (latestRaw) { try { latest = JSON.parse(latestRaw); } catch {} }
+      const savedLead = { ...lead, updatedAt: nowISO() };
+      const previousCalls = latest[lead.id]?.calls || [];
+      const isCallUpdate = (savedLead.calls || []).length > previousCalls.length;
+      const isCallDelete = (savedLead.calls || []).length < previousCalls.length;
+      const merged = { ...latest, [lead.id]: savedLead };
+      setLeads(merged);
+      await sSet(K_LEADS, JSON.stringify(merged), false);
+      syncLeadToGoogleSheets(savedLead);
+
+      if (!isFirebaseConfigured()) {
+        flash(T("Firebase is not configured. Saved on this device only."), "error", 6000);
+        return;
+      }
+
+      const synced = await saveLeadToFirestore(savedLead);
+      if (!synced) {
+        flash(T("Firebase update failed. Check your connection or Firestore permissions."), "error", 6000);
+        return;
+      }
+
+      flash(isCallUpdate ? T("Call saved to Firebase.") : isCallDelete ? T("Call deleted from Firebase.") : (msg || T("Firebase updated.")), "success", 6000);
+    } catch (error) {
+      console.error("Error saving lead update:", error);
+      flash(T("Firebase update failed. Check your connection or Firestore permissions."), "error", 6000);
+    }
   }
   async function removeLead(id, msg) {
     if (isFirebaseConfigured()) {
@@ -1650,7 +1698,10 @@ export default function App() {
           </div>
         </div>
       )}
-      {toast && <div className="toast" role="status">{toast}</div>}
+      {toast && createPortal(
+        <div className={`toast toast-${toastType}`} role={toastType === "error" ? "alert" : "status"}>{toast}</div>,
+        document.body
+      )}
     </div>
   );
 }
@@ -2875,6 +2926,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   const [nextDate, setNextDate] = useState("");
   const [panel, setPanel] = useState(!!selId);
   const [confirmDel, setConfirmDel] = useState(false);
+  const [callToDelete, setCallToDelete] = useState(null);
   const cadence = settings.cadence || [0, 1, 3, 7, 14];
   const maxCalls = cadence.length;
 
@@ -2922,7 +2974,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   const calls = sel ? [...(sel.calls || [])].reverse() : [];
   const submittedFields = sel ? parseLeadNotes(sel.notes) || [] : [];
   const submittedValue = (key) => submittedFields.find((field) => field.k.toLowerCase() === key.toLowerCase())?.v || "";
-  useEffect(() => { setMode(null); setNote(""); setNextDate(""); setConfirmDel(false); setDetailsOpen(false); }, [sel?.id]);
+  useEffect(() => { setMode(null); setNote(""); setNextDate(""); setConfirmDel(false); setCallToDelete(null); setDetailsOpen(false); }, [sel?.id]);
   useEffect(() => { if (!selId && rows[0] && typeof window !== "undefined" && window.innerWidth > 1100) setSel(rows[0].id); }, [tab]);
 
   function nextLabel(l) {
@@ -2943,6 +2995,50 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
     const updated = applyLeadCall(sel, outcome, note.trim(), me, cadence, (outcome === "answered" || outcome === "no_answer") ? nextDate : undefined);
     saveLead(updated, (outcome === "answered" || outcome === "no_answer") ? T("Call logged, follow-up booked") : T("Lead closed"));
     setNote(""); setNextDate(""); setMode(null);
+  }
+  function deleteCall(call) {
+    if (!sel) return;
+    const originalCalls = sel.calls || [];
+    const deletedIndex = originalCalls.indexOf(call);
+    if (deletedIndex < 0) return;
+
+    const remainingCalls = originalCalls
+      .filter((_, index) => index !== deletedIndex)
+      .map((item, index) => ({ ...item, attempt: index + 1 }));
+    let { status, closeReason, nextCallAt } = sel;
+    const lastCall = remainingCalls[remainingCalls.length - 1];
+
+    if (status !== "converted") {
+      if (closeReason === "not_interested" || closeReason === "out_of_scope") {
+        if (lastCall?.outcome !== closeReason) {
+          status = "open";
+          closeReason = "";
+          nextCallAt = today;
+        }
+      } else if (closeReason === "no_response") {
+        const stillNoResponse = remainingCalls.length > 0
+          && remainingCalls.length >= maxCalls
+          && remainingCalls.every((item) => item.outcome === "no_answer");
+        if (!stillNoResponse) {
+          status = "open";
+          closeReason = "";
+          nextCallAt = today;
+        }
+      } else if (deletedIndex === originalCalls.length - 1 && status !== "closed") {
+        nextCallAt = today;
+      }
+    }
+
+    setCallToDelete(null);
+    saveLead({
+      ...sel,
+      calls: remainingCalls,
+      callAttempts: remainingCalls.length,
+      status,
+      closeReason,
+      nextCallAt,
+      updatedAt: nowISO()
+    }, T("Call deleted from Firebase."));
   }
   const pick = (id) => { setSel(id); setPanel(true); };
   const tg = sel?.telegram ? `https://t.me/${sel.telegram.replace(/^@/, "")}` : null;
@@ -3138,9 +3234,17 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
               {calls.length === 0 ? <p className="muted small">{T("No calls logged yet.")}</p> : (
                 <ul className="timeline">
                   {calls.map((c) => (
-                    <li key={c.id} className={`tl tl-${c.outcome}`}>
+                    <li key={c.id || `${c.ts}-${c.attempt}`} className={`tl tl-${c.outcome}`}>
                       <span className="tl-dot" />
-                      <div><p><b>{T("Call {n}", { n: c.attempt })}</b>: {T(LEAD_OUTCOMES[c.outcome] || c.outcome)}{c.note ? `. ${c.note}` : ""}</p><span className="tl-meta">{c.author}, {dayLabel(c.ts)}</span></div>
+                      <div style={{ flex: 1, minWidth: 0 }}><p><b>{T("Call {n}", { n: c.attempt })}</b>: {T(LEAD_OUTCOMES[c.outcome] || c.outcome)}{c.note ? `. ${c.note}` : ""}</p><span className="tl-meta">{c.author}, {dayLabel(c.ts)}</span></div>
+                      {callToDelete === c ? (
+                        <span className="dz-c inline">
+                          <button className="btn sm" onClick={() => setCallToDelete(null)}>{T("Keep")}</button>
+                          <button className="btn sm danger" onClick={() => deleteCall(c)}>{T("Delete call")}</button>
+                        </span>
+                      ) : (
+                        <button className="ib" title={T("Delete call")} aria-label={T("Delete call")} onClick={() => setCallToDelete(c)}><Icon name="trash" /></button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -4843,7 +4947,9 @@ kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:6px;background:rgb
 .pal-sub{font-size:12px;color:var(--ink4)}
 .pal-k{font-size:12px;font-weight:700;color:var(--ink3);background:var(--line2);padding:2px 8px;border-radius:7px}
 .pal-empty{padding:24px;text-align:center;color:var(--ink3)}
-.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--plum);color:#fff;padding:13px 22px;border-radius:999px;font-weight:600;box-shadow:var(--sh-l);z-index:70;max-width:calc(100vw - 32px);font-family:var(--font)}
+.toast{position:fixed;right:20px;bottom:20px;background:#3E0F3A;color:#fff;padding:13px 18px;border-radius:14px;font-weight:600;box-shadow:0 18px 50px rgba(30,15,25,.22);z-index:99999;max-width:min(420px,calc(100vw - 40px));font-family:'Hanken Grotesk','Noto Sans Ethiopic',system-ui,sans-serif;overflow-wrap:anywhere;pointer-events:none}
+.toast-success{background:#247A4B}
+.toast-error{background:#B42318}
 
 
 /* ---------- date picker ---------- */
@@ -5159,7 +5265,7 @@ kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:6px;background:rgb
   .mnav em{position:absolute;top:2px;left:calc(50% + 6px);font-style:normal;font-size:10.5px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--sy);color:var(--ink);display:grid;place-items:center}
   .mnav-new{color:var(--ink)!important}
   .mnav-new .ic{background:var(--plum);color:#fff;border-radius:999px;width:46px!important;height:30px!important;padding:5px 12px;box-sizing:border-box}
-  .toast{bottom:calc(94px + env(safe-area-inset-bottom))}
+  .toast{right:16px;bottom:calc(94px + env(safe-area-inset-bottom));max-width:calc(100vw - 32px)}
   .crumb{display:none}
   .login{grid-template-columns:minmax(0,1fr)}
   .login-brand{padding:28px 24px;gap:20px;margin:10px 10px 0;border-radius:26px}
@@ -5177,6 +5283,13 @@ kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:6px;background:rgb
    ============================================================ */
 const AM = {
 "(you)": "(እርስዎ)",
+"Call saved to Firebase.": "ጥሪው ወደ Firebase ተቀምጧል።",
+"Call deleted from Firebase.": "ጥሪው ከFirebase ተሰርዟል።",
+"Delete call": "ጥሪን ሰርዝ",
+"Firebase is not configured. Saved on this device only.": "Firebase አልተዋቀረም። በዚህ መሣሪያ ላይ ብቻ ተቀምጧል።",
+"Firebase update failed. Check your connection or Firestore permissions.": "የFirebase ማዘመን አልተሳካም። ግንኙነቱን ወይም የFirestore ፈቃዶችን ያረጋግጡ።",
+"Firebase updated.": "Firebase ተዘምኗል።",
+"Saving update to Firebase...": "ዝመናው ወደ Firebase እየተቀመጠ ነው...",
 "Enter your username and password.": "የተጠቃሚ ስምና የይለፍ ቃል ያስገቡ።",
 "verified": "ተረጋግጠዋል",
 "ready": "ዝግጁ",
