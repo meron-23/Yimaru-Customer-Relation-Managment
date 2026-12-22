@@ -2851,6 +2851,11 @@ function getLeadReminderDate(lead) {
   return "";
 }
 
+function didNotAnswerCalls(lead) {
+  const calls = lead.calls || [];
+  return lead.closeReason === "no_response" || (calls.length > 0 && calls.every((call) => call.outcome === "no_answer"));
+}
+
 function isLeadReminderDue(lead, today) {
   const d = getLeadReminderDate(lead);
   return Boolean(d && d <= today);
@@ -2898,6 +2903,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   );
   if (categoryFilter === "unrated") rows = rows.filter((l) => !l.quality);
   else if (categoryFilter === "came_in_person") rows = rows.filter((l) => !!l.cameInPerson);
+  else if (categoryFilter === "no_answer") rows = rows.filter(didNotAnswerCalls);
   else if (categoryFilter) rows = rows.filter((l) => l.quality === categoryFilter);
   if (intakeFilter) rows = rows.filter((l) => getLeadIntake(l) === intakeFilter);
   if (fundingFilter) rows = rows.filter((l) => getLeadFundingAnswer(l).toLowerCase() === fundingFilter.toLowerCase());
@@ -2957,6 +2963,7 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
           {Object.entries(LEAD_QUALITY).map(([k, q]) => (
             <option key={k} value={k}>{T(q.label)}</option>
           ))}
+          <option value="no_answer">{T("Didn't answer calls")}</option>
           <option value="came_in_person">{T("Came in person")}</option>
           <option value="unrated">{T("Not rated")}</option>
         </select>
@@ -5865,6 +5872,7 @@ const AM = {
 "{c} is already in the list.": "{c} ቀድሞውኑ በዝርዝሩ ውስጥ አለ።",
 "{n} at step {i}: {s}": "{n} በደረጃ {i}፦ {s}",
 "All leads": "ሁሉም ጠያቂዎች",
+"Didn't answer calls": "ጥሪዎችን ያልመለሱ",
 "All students": "ሁሉም ተማሪዎች",
 "Became cases": "ጉዳይ የሆኑ",
 "Board": "ሰሌዳ",
