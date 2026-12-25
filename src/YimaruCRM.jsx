@@ -2966,7 +2966,8 @@ function Leads({ leads, settings, me, selId, setSel, onNew, saveLead, removeLead
   if (term) rows = rows.filter((l) =>
     isDigitSearch
       ? (l.phone || "").replace(/\D/g, "").endsWith(term)
-      : [l.name, l.phone, l.code, l.interestCountry, l.telegram].some((v) => (v || "").toLowerCase().includes(term))
+      : [l.name, l.phone, l.code, l.interestCountry, l.telegram, l.notes].some((v) => (v || "").toLowerCase().includes(term)) ||
+        (l.calls || []).some((c) => (c.note || "").toLowerCase().includes(term))
   );
   if (categoryFilter === "unrated") rows = rows.filter((l) => !l.quality);
   else if (categoryFilter === "came_in_person") rows = rows.filter((l) => !!l.cameInPerson);
